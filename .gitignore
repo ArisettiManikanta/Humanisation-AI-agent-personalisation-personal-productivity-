@@ -4,8 +4,10 @@
 .env.*.local
 .streamlit/secrets.toml
 
-# Local agent workspace state
+# Local agent workspace state & generated artifacts
 agent_workspace_state.json
+.agent_artifacts/
+outputs/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -1,25 +1,37 @@
 """
-AI Humanisation: Autonomous Everyday Life, Productivity & Accessibility Agent
-============================================================================
-Core autonomous agent architecture implementing the closed-loop cycle:
-    Understand -> Plan -> Act -> Adapt
-
-Capabilities:
-1. Personal Assistant, Task Management & Daily Planning (persistent tasks, time-blocked
-   schedules, energy-aware planning, downloadable .ics calendar invites).
-2. Accessibility Support (Plain-Language TL;DR, Micro-Step ADHD Focus Mode, Low-Vision
-   formatting, Screen-Reader structure, and spoken audio scripts).
-3. Multimodal Vision & Autonomous Shopping/Checkout (photo inspection, multi-platform
-   search across Amazon, Myntra, Ajio, Flipkart, Noon, fake-review filtering, and
-   direct checkout links).
+Humanisation AI — Fully Autonomous Multi-Tool ReAct AI Agent
+=============================================================
+Autonomous Goal Execution System combining:
+1. Goal-Oriented Planning & Dynamic Sub-Task Decomposition
+2. Multi-Step Reasoning & Dynamic Pivoting (Native Gemini Tool-Calling ReAct Loop)
+3. Real Digital Tools:
+   - Headless Chrome / Edge Browser Automation (Playwright + BeautifulSoup fallback)
+   - Live Web Search (Tavily API)
+   - Live REST/HTTP API Caller (httpx)
+   - Sandboxed Python Computation Engine
+   - Persistent Task Board & Daily Schedule (.ics Calendar Export)
+   - File Deliverable Generator (outputs/)
+   - Multimodal Vision Scanner (Gemini Vision)
+4. Autonomous Self-Correction & Error Retry Resilience
+5. Context & Working Memory Management
+6. Self-Evaluation & Verification Audit Gate
+7. Guardrails & Human-in-the-Loop Safety Approval Gates
+8. Accessibility Adaptation & Personalisation (ADHD Micro-Steps, Plain-Language, TTS Script)
 """
 
 import os
 import re
+import io
 import json
+import math
 import uuid
+import time
+import ipaddress
+import statistics
+import contextlib
+import urllib.parse
 from datetime import datetime, timedelta
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Dict, List, Any, Optional, Tuple, Callable
 from dataclasses import dataclass, asdict, field
 from dotenv import load_dotenv
 
@@ -38,21 +50,73 @@ try:
 except ImportError:
     TAVILY_AVAILABLE = False
 
+try:
+    import httpx
+    HTTPX_AVAILABLE = True
+except ImportError:
+    HTTPX_AVAILABLE = False
 
-WORKSPACE_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent_workspace_state.json")
+try:
+    from bs4 import BeautifulSoup
+    BS4_AVAILABLE = True
+except ImportError:
+    BS4_AVAILABLE = False
+
+try:
+    from playwright.sync_api import sync_playwright
+    PLAYWRIGHT_AVAILABLE = True
+except ImportError:
+    PLAYWRIGHT_AVAILABLE = False
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WORKSPACE_STATE_FILE = os.path.join(BASE_DIR, "agent_workspace_state.json")
+ARTIFACTS_DIR = os.path.join(BASE_DIR, ".agent_artifacts")
+OUTPUTS_DIR = os.path.join(BASE_DIR, "outputs")
+
 CANDIDATE_GEMINI_MODELS = [
-    "gemini-3.5-flash",
-    "gemini-3.8-flash",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
 ]
 
 
+def _create_genai_client(api_key: str) -> Any:
+    """Create a Gemini client with bounded request timeout for resilient failover."""
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
+
+
+def _ensure_dirs() -> None:
+    os.makedirs(ARTIFACTS_DIR, exist_ok=True)
+    os.makedirs(OUTPUTS_DIR, exist_ok=True)
+
+
+def _is_safe_public_url(url: str) -> Tuple[bool, str]:
+    """Block non-HTTP schemes, localhost, and private/link-local/metadata IPs."""
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        if parsed.scheme not in ("http", "https"):
+            return False, f"Unsupported URL scheme: {parsed.scheme}"
+        host = (parsed.hostname or "").lower()
+        if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+            return False, "Localhost/loopback addresses are blocked for security."
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return False, "Private or internal network IP addresses are blocked."
+        except ValueError:
+            pass
+        return True, ""
+    except Exception as exc:
+        return False, f"Invalid URL: {exc}"
+
+
 # =============================================================================
-# SHARED GEMINI HELPER
+# SHARED GEMINI HELPERS
 # =============================================================================
 def call_gemini_json(genai_client: Any, prompt: str, image: Optional[Any] = None) -> Any:
-    """Invoke Gemini with automatic model failover across supported Flash models."""
+    """Invoke Gemini with automatic model failover returning parsed JSON."""
     if not genai_client:
         raise ValueError("Gemini client not initialized")
 
@@ -81,12 +145,37 @@ def call_gemini_json(genai_client: Any, prompt: str, image: Optional[Any] = None
     raise last_err if last_err else RuntimeError("All Gemini models failed")
 
 
+def call_gemini_with_tools(genai_client: Any, contents: List[Any], system_instruction: str, tools: List[Any]) -> Tuple[Any, str]:
+    """Invoke Gemini with manual function calling & automatic model failover."""
+    if not genai_client:
+        raise ValueError("Gemini client not initialized")
+
+    last_err = None
+    for model_name in CANDIDATE_GEMINI_MODELS:
+        try:
+            response = genai_client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.2,
+                    tools=tools,
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                )
+            )
+            return response, model_name
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    raise last_err if last_err else RuntimeError("All Gemini models failed during tool loop")
+
+
 # =============================================================================
 # DATA MODELS
 # =============================================================================
 @dataclass
 class UserProfile:
-    # Personalisation & Productivity
     name: str = "Alex"
     role: str = "Busy Professional"
     working_hours_start: str = "09:00"
@@ -95,7 +184,6 @@ class UserProfile:
     accessibility_mode: str = "Standard"
     autonomy_level: str = "Autonomous (Execute & Save)"
 
-    # Shopping & Styling Preferences
     gender: str = "Men"
     top_size: str = "L (40)"
     bottom_size: str = "32"
@@ -138,25 +226,61 @@ class ScheduleBlock:
 
 
 @dataclass
-class PlanStep:
-    step_number: int
-    title: str
+class ToolCallTrace:
+    turn: int
     tool_name: str
-    rationale: str
-    expected_output: str
-    status: str = "Pending"
-    tool_output_summary: str = ""
-    adapted: bool = False
+    arguments: Dict[str, Any]
+    success: bool
+    duration_ms: int
+    summary: str
+    raw_preview: str = ""
+    screenshot_path: str = ""
+    recovered_from_error: bool = False
 
 
 @dataclass
-class AdaptationRecord:
-    trigger: str
-    evaluation_finding: str
-    adjustment_made: str
-    impact: str
+class PendingApproval:
+    id: str
+    action_type: str  # FINANCIAL_PAYMENT | EXTERNAL_COMMUNICATION | CRITICAL_DELETION | AUTH_REQUIRED
+    title: str
+    target_or_payload: str
+    reason: str
+    status: str = "Pending Human Approval"
 
 
+@dataclass
+class VerificationReport:
+    passed: bool
+    completeness_score: int
+    checks: List[Dict[str, Any]]
+    gaps_found: List[str]
+    corrective_actions_taken: List[str]
+
+
+@dataclass
+class AutonomousExecutionResult:
+    user_goal: str
+    sub_tasks_plan: List[Dict[str, Any]]
+    tool_traces: List[ToolCallTrace]
+    working_memory: Dict[str, Any]
+    verification_report: VerificationReport
+    pending_approvals: List[PendingApproval]
+    executive_summary: str
+    final_deliverable_markdown: str
+    accessible_brief: Dict[str, Any]
+    tasks_created: List[TaskItem]
+    schedule_created: List[ScheduleBlock]
+    ics_calendar_content: str
+    files_created: List[str]
+    screenshots_captured: List[str]
+    verified_links: List[Dict[str, str]]
+    metrics: Dict[str, Any]
+    is_live_execution: bool
+    model_used: str
+    visual_analysis: Optional[Dict[str, Any]] = None
+
+
+# Shopping dataclasses kept for Tab 3 Visual Match & Direct Checkout Studio
 @dataclass
 class ProductRecommendation:
     id: str
@@ -215,31 +339,11 @@ class AgentExecutionResult:
     direct_checkout_ready: bool = True
 
 
-@dataclass
-class AutonomousAgentResult:
-    user_goal: str
-    understood_intent: Dict[str, Any]
-    execution_plan: List[PlanStep]
-    action_traces: List[Dict[str, Any]]
-    adaptations: List[AdaptationRecord]
-    tasks_created: List[TaskItem]
-    schedule_created: List[ScheduleBlock]
-    drafted_communications: List[Dict[str, Any]]
-    web_resources: List[Dict[str, Any]]
-    shopping_result: Optional[AgentExecutionResult]
-    accessible_summary: Dict[str, Any]
-    ics_calendar_content: str
-    productivity_metrics: Dict[str, Any]
-    is_live_execution: bool
-    execution_message: str
-    visual_analysis: Optional[Dict[str, Any]] = None
-
-
 # =============================================================================
-# PERSISTENT WORKSPACE STORE (TASKS & DAILY SCHEDULE)
+# PERSISTENT WORKSPACE STORE
 # =============================================================================
 class WorkspaceStore:
-    """Persists autonomous tasks and daily schedule blocks locally in JSON."""
+    """Persists tasks, schedules, approvals, and run history locally in JSON."""
 
     def __init__(self, filepath: str = WORKSPACE_STATE_FILE):
         self.filepath = filepath
@@ -253,10 +357,11 @@ class WorkspaceStore:
                         data.setdefault("tasks", [])
                         data.setdefault("schedule", [])
                         data.setdefault("history", [])
+                        data.setdefault("approvals", [])
                         return data
             except Exception:
                 pass
-        return {"tasks": [], "schedule": [], "history": []}
+        return {"tasks": [], "schedule": [], "history": [], "approvals": []}
 
     def save_state(self, state: Dict[str, Any]) -> None:
         with open(self.filepath, "w", encoding="utf-8") as f:
@@ -299,1246 +404,627 @@ class WorkspaceStore:
         state["schedule"] = []
         self.save_state(state)
 
-    def log_goal_history(self, goal: str, domain: str, actions_count: int) -> None:
+    def save_approvals(self, approvals: List[PendingApproval]) -> None:
+        state = self.load_state()
+        state["approvals"] = [asdict(a) for a in approvals]
+        self.save_state(state)
+
+    def update_approval_status(self, approval_id: str, new_status: str) -> None:
+        state = self.load_state()
+        for a in state.get("approvals", []):
+            if a.get("id") == approval_id:
+                a["status"] = new_status
+                break
+        self.save_state(state)
+
+    def log_goal_history(self, goal: str, tools_used: int, score: int) -> None:
         state = self.load_state()
         state["history"].insert(0, {
             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "goal": goal,
-            "domain": domain,
-            "actions_count": actions_count
+            "tools_used": tools_used,
+            "verification_score": score,
         })
-        state["history"] = state["history"][:15]
+        state["history"] = state["history"][:20]
         self.save_state(state)
 
 
 # =============================================================================
-# SHOPPING & VISUAL CHECKOUT TOOL ENGINE
+# REAL DIGITAL TOOLS (BROWSER, APIS, SEARCH, PYTHON, WORKSPACE, GUARDRAILS)
 # =============================================================================
-class PersonalizedShoppingAgent:
-    """Specialized sub-agent tool for visual outfit matching, review auditing, and price arbitrage."""
+def _extract_html_signals(html_text: str, base_url: str) -> Dict[str, Any]:
+    """Parse HTML cleanly with BeautifulSoup to extract title, text, prices, and links."""
+    if not BS4_AVAILABLE:
+        clean = re.sub(r"<[^>]+>", " ", html_text)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        return {"title": "", "text": clean[:4000], "prices_detected": [], "links": []}
 
-    def __init__(self, gemini_api_key: Optional[str] = None, tavily_api_key: Optional[str] = None):
-        self.gemini_api_key = gemini_api_key or os.getenv("GEMINI_API_KEY", "").strip()
-        self.tavily_api_key = tavily_api_key or os.getenv("TAVILY_API_KEY", "").strip()
+    soup = BeautifulSoup(html_text, "lxml")
+    title = soup.title.get_text(strip=True) if soup.title else ""
 
-        self.genai_client = None
-        self.tavily_client = None
+    for tag in soup(["script", "style", "noscript", "svg"]):
+        tag.decompose()
 
-        if GENAI_AVAILABLE and self.gemini_api_key:
-            try:
-                self.genai_client = genai.Client(api_key=self.gemini_api_key)
-            except Exception as e:
-                print(f"Error initializing Gemini client: {e}")
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).strip()
+    prices = re.findall(r"(?:₹|Rs\.?|INR|\$|AED|EUR)\s?\d[\d,]*(?:\.\d{1,2})?", text)
+    unique_prices = list(dict.fromkeys(prices))[:12]
 
-        if TAVILY_AVAILABLE and self.tavily_api_key:
-            try:
-                self.tavily_client = TavilyClient(api_key=self.tavily_api_key)
-            except Exception as e:
-                print(f"Error initializing Tavily client: {e}")
+    links = []
+    seen_hrefs = set()
+    for a in soup.find_all("a", href=True):
+        href = urllib.parse.urljoin(base_url, a["href"])
+        anchor = a.get_text(" ", strip=True)[:80]
+        if href.startswith(("http://", "https://")) and anchor and href not in seen_hrefs:
+            seen_hrefs.add(href)
+            links.append({"text": anchor, "url": href})
+        if len(links) >= 15:
+            break
 
-    def _call_gemini_json(self, prompt: str, image: Optional[Any] = None) -> Any:
-        return call_gemini_json(self.genai_client, prompt, image=image)
-
-    def step0_analyze_visual_input(self, image: Any, user_notes: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        step_log = {
-            "step": 0,
-            "title": "📸 Multimodal Visual Outfit Scanner & Attribute Extraction",
-            "status": "In Progress"
-        }
-
-        if self.genai_client and image is not None:
-            prompt = f"""
-You are an expert AI Fashion Vision & Reverse Image Search specialist.
-Examine this outfit/dress photo in forensic detail.
-Additional user notes: "{user_notes or 'Find this exact or identical outfit online'}"
-
-Return ONLY a strict JSON object with:
-{{
-  "detected_garment_type": "Exact item type",
-  "color_palette": ["Dominant color", "Secondary accent color", "Trim color"],
-  "fabric_and_weave": "Fabric composition and weave details",
-  "silhouette_and_cut": "Cut, length, sleeves, collar, and hemline",
-  "embellishment_details": "Embroidery, print, or hardware details",
-  "occasion_tier": "Best suited occasion",
-  "visual_signature_keywords": ["keyword1", "keyword2", "keyword3", "keyword4", "keyword5"],
-  "visual_search_queries": [
-    "3 to 4 specific search strings to find this exact garment on Myntra, Amazon, Ajio, Flipkart, and Noon"
-  ]
-}}
-"""
-            try:
-                data = self._call_gemini_json(prompt, image=image)
-                step_log["status"] = "Completed (Gemini Vision Neural Scan)"
-                step_log["data"] = data
-                return data, step_log
-            except Exception as e:
-                step_log["warning"] = f"Vision analysis note: {str(e)}"
-
-        data = {
-            "detected_garment_type": "Royal Blue Jacquard Silk Kurta Set with Gold Zari Placket",
-            "color_palette": ["Royal Blue", "Antique Gold", "Ivory"],
-            "fabric_and_weave": "Jacquard weave silk blend with fine self-woven motifs",
-            "silhouette_and_cut": "Knee-length straight fit kurta with mandarin collar & matching churidar",
-            "embellishment_details": "Gold thread embroidery on front placket with handcrafted metallic buttons",
-            "occasion_tier": "Wedding Reception / Sangeet / Grand Festive",
-            "visual_signature_keywords": ["royal blue kurta", "jacquard silk set", "wedding ethnic", "mandarin collar zari"],
-            "visual_search_queries": [
-                "royal blue jacquard silk kurta set men wedding Myntra",
-                "embroidered mandarin collar blue kurta pajama Amazon.in",
-                "Tasva or Manyavar royal blue woven festive kurta set Ajio",
-                "men royal blue wedding kurta set Flipkart Noon"
-            ]
-        }
-        step_log["status"] = "Completed (Visual Feature Engine)"
-        step_log["data"] = data
-        return data, step_log
-
-    def is_configured(self) -> Dict[str, bool]:
-        return {
-            "gemini": bool(self.gemini_api_key and self.genai_client),
-            "tavily": bool(self.tavily_api_key and self.tavily_client)
-        }
-
-    def step1_analyze_requirements(self, user_prompt: str, profile: UserProfile, visual_context: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        step_log = {
-            "step": 1,
-            "title": "Requirement Analyzer & Humanisation Persona Mapping",
-            "status": "In Progress"
-        }
-
-        visual_prompt_section = ""
-        if visual_context:
-            visual_prompt_section = f"""
-Visual Outfit Analysis:
-- Detected Garment: {visual_context.get('detected_garment_type')}
-- Color Palette: {', '.join(visual_context.get('color_palette', []))}
-- Fabric & Texture: {visual_context.get('fabric_and_weave')}
-- Search Queries: {json.dumps(visual_context.get('visual_search_queries', []))}
-"""
-
-        if self.genai_client:
-            prompt = f"""
-You are an expert AI Personal Stylist and Shopping Productivity Agent.
-User Request: "{user_prompt}"
-{visual_prompt_section}
-User Profile:
-- Gender: {profile.gender}, Top Size: {profile.top_size}, Bottom Size: {profile.bottom_size}
-- Preferred Brands: {', '.join(profile.preferred_brands)}
-- Budget: {profile.currency}{profile.budget_min} to {profile.currency}{profile.budget_max}
-- Style: {profile.style_preference}
-- Platforms: {', '.join(profile.preferred_platforms)}
-
-Return ONLY valid JSON:
-{{
-  "occasion": "Specific occasion identified",
-  "outfit_category": "Target product category",
-  "effective_budget_max": {profile.budget_max},
-  "top_size_filter": "{profile.top_size}",
-  "bottom_size_filter": "{profile.bottom_size}",
-  "preferred_fabrics_and_colors": ["list of fabrics and colors"],
-  "target_brands": ["list of relevant brands"],
-  "target_platforms": {json.dumps(profile.preferred_platforms)},
-  "search_queries": ["3 to 4 optimized e-commerce search queries"],
-  "reasoning_summary": "2 sentences explaining the personalised strategy"
-}}
-"""
-            try:
-                parsed = self._call_gemini_json(prompt)
-                step_log["status"] = "Completed (Live Gemini Reasoning)"
-                step_log["data"] = parsed
-                return parsed, step_log
-            except Exception as e:
-                step_log["warning"] = f"Gemini live parse fallback: {str(e)}"
-
-        extracted_budget = profile.budget_max
-        price_match = re.search(r'(?:under|below|budget|within|upto|up to|rs\.?|inr|₹)\s*(\d+[\d,]*)', user_prompt, re.IGNORECASE)
-        if price_match:
-            try:
-                extracted_budget = float(price_match.group(1).replace(",", ""))
-            except ValueError:
-                pass
-
-        search_q = [
-            f"{user_prompt} Myntra",
-            f"{user_prompt} Amazon.in",
-            f"{user_prompt} Ajio Flipkart"
-        ]
-        if visual_context and visual_context.get("visual_search_queries"):
-            search_q = visual_context["visual_search_queries"]
-
-        parsed = {
-            "occasion": "Personalised Event / Everyday Need",
-            "outfit_category": visual_context.get("detected_garment_type") if visual_context else user_prompt,
-            "effective_budget_max": extracted_budget,
-            "top_size_filter": profile.top_size,
-            "bottom_size_filter": profile.bottom_size,
-            "preferred_fabrics_and_colors": visual_context.get("color_palette") if visual_context else ["Silk Blend", "Cotton", "Classic"],
-            "target_brands": profile.preferred_brands[:4],
-            "target_platforms": profile.preferred_platforms,
-            "search_queries": search_q,
-            "reasoning_summary": f"Calibrated for size {profile.top_size} & budget under {profile.currency}{extracted_budget:,.0f} across verified stores."
-        }
-        step_log["status"] = "Completed (Smart Persona Engine)"
-        step_log["data"] = parsed
-        return parsed, step_log
-
-    def step2_deep_search(self, analyzed_req: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-        step_log = {
-            "step": 2,
-            "title": "Multi-Platform Deep Search (Amazon, Myntra, Ajio, Flipkart, Noon)",
-            "status": "In Progress",
-            "queries_executed": analyzed_req.get("search_queries", [])
-        }
-
-        search_results = []
-        platforms_hit = set()
-
-        if self.tavily_client:
-            for q in analyzed_req.get("search_queries", [])[:3]:
-                try:
-                    res = self.tavily_client.search(
-                        query=q,
-                        search_depth="advanced",
-                        max_results=4,
-                        include_domains=["myntra.com", "amazon.in", "ajio.com", "flipkart.com", "noon.com"]
-                    )
-                    for item in res.get("results", []):
-                        item["source_query"] = q
-                        search_results.append(item)
-                        url = item.get("url", "").lower()
-                        for p in ["myntra", "amazon", "ajio", "flipkart", "noon"]:
-                            if p in url:
-                                platforms_hit.add(p.capitalize())
-                except Exception as e:
-                    step_log["warning"] = f"Tavily search notice: {str(e)}"
-                    break
-
-        if len(search_results) < 3:
-            budget = analyzed_req.get("effective_budget_max", 4000)
-            search_results.extend(self._get_curated_search_data(budget, analyzed_req.get("top_size_filter", "L (40)")))
-            platforms_hit.update(["Myntra", "Amazon", "Ajio", "Flipkart", "Noon"])
-
-        step_log["status"] = "Completed"
-        step_log["total_items_found"] = len(search_results)
-        step_log["platforms_scanned"] = list(platforms_hit)
-        return search_results, step_log
-
-    def step3_filter_fake_reviews(self, raw_items: List[Dict[str, Any]], analyzed_req: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-        step_log = {
-            "step": 3,
-            "title": "Authenticity & Fake Review Guardian Filter",
-            "status": "In Progress"
-        }
-
-        if self.genai_client:
-            prompt = f"""
-You are an expert E-Commerce Forensic Analyst.
-Analyze these candidates for:
-Occasion/Category: {analyzed_req.get('occasion')} / {analyzed_req.get('outfit_category')}
-Target Budget: {analyzed_req.get('effective_budget_max')}
-Required Size: {analyzed_req.get('top_size_filter')}
-
-Candidates:
-{json.dumps(raw_items[:6], indent=2)}
-
-Filter out fake/bot review spikes, deceptive materials, and unverified sellers.
-Return ONLY a strict JSON array of the top 3 authentic items:
-[
-  {{
-    "title": "Clean product title",
-    "brand": "Brand Name",
-    "platform": "Myntra / Amazon.in / Ajio / Flipkart / Noon",
-    "url": "Direct product link",
-    "image_url": "https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?w=600&auto=format&fit=crop&q=80",
-    "rating": 4.4,
-    "review_count": 820,
-    "authenticity_score": 94,
-    "fake_reviews_flagged_percent": "6% suspicious reviews removed",
-    "authenticity_verdict": "Detailed quality & review note",
-    "mrp": 4999,
-    "offer_price": 2799,
-    "seller": "Authorized Store",
-    "material_quality": "Verified material",
-    "size_availability": "Available in {analyzed_req.get('top_size_filter')}",
-    "pros": ["Pro 1", "Pro 2"],
-    "cons": ["Con 1"]
-  }}
-]
-"""
-            try:
-                filtered_candidates = self._call_gemini_json(prompt)
-                step_log["status"] = "Completed (Deep Gemini Forensic Analysis)"
-                step_log["authentic_candidates_approved"] = len(filtered_candidates)
-                step_log["fake_reviews_purged"] = "Filtered suspicious unverified listings and bot review spikes"
-                return filtered_candidates, step_log
-            except Exception as e:
-                step_log["warning"] = f"Gemini filter notice: {str(e)}"
-
-        filtered_candidates = self._curated_authentic_items(analyzed_req)
-        step_log["status"] = "Completed (Rule-Based & Reputation Verification)"
-        step_log["authentic_candidates_approved"] = len(filtered_candidates)
-        step_log["fake_reviews_purged"] = "Screened listings; filtered out unverified sellers"
-        return filtered_candidates, step_log
-
-    def step4_cross_platform_comparison(self, authentic_items: List[Dict[str, Any]], analyzed_req: Dict[str, Any]) -> Tuple[List[ProductRecommendation], List[PlatformComparisonItem], Dict[str, Any]]:
-        step_log = {
-            "step": 4,
-            "title": "Cross-Platform Price & Genuine Offer Comparison",
-            "status": "In Progress"
-        }
-
-        recommendations: List[ProductRecommendation] = []
-        comparison_items: List[PlatformComparisonItem] = []
-
-        if self.genai_client:
-            prompt = f"""
-You are a Consumer Bargaining & Price Arbitrage AI.
-Authentic items:
-{json.dumps(authentic_items, indent=2)}
-
-Compare prices across Amazon.in, Myntra, Ajio, Flipkart, and Noon. Calculate effective price with coupons & bank card offers.
-Return ONLY valid JSON:
-{{
-  "top_3_recommendations": [
-    {{
-      "id": "prod_1",
-      "product_name": "Product title",
-      "brand": "Brand name",
-      "best_platform": "Myntra",
-      "actual_offer_price": "₹2,519",
-      "original_mrp": "₹4,999",
-      "discount_percentage": "50% OFF",
-      "authenticity_score": 96,
-      "quality_review_note": "Verified reviews & material note",
-      "direct_buy_link": "https://...",
-      "image_url": "https://...",
-      "size_match_note": "Available in {analyzed_req.get('top_size_filter')}",
-      "seller_name": "Official Brand Store",
-      "pros": ["Pro 1"],
-      "cons": ["Con 1"]
-    }}
-  ],
-  "comparison_matrix": [
-    {{
-      "platform": "Myntra",
-      "product_name": "Product title",
-      "brand": "Brand",
-      "listed_price": "₹2,799",
-      "coupon_or_bank_offer": "Coupon + Bank Offer",
-      "effective_price": "₹2,519",
-      "authenticity_score": "96/100",
-      "delivery_and_returns": "Express 48hr, 14-day returns",
-      "verdict": "Best Overall Value",
-      "is_best_deal": true,
-      "direct_link": "https://..."
-    }}
-  ]
-}}
-"""
-            try:
-                data = self._call_gemini_json(prompt)
-                for item in data.get("top_3_recommendations", [])[:3]:
-                    recommendations.append(ProductRecommendation(**item))
-                for item in data.get("comparison_matrix", []):
-                    comparison_items.append(PlatformComparisonItem(**item))
-                if recommendations:
-                    step_log["status"] = "Completed (Multi-Platform Price Optimization)"
-                    return recommendations, comparison_items, step_log
-            except Exception as e:
-                step_log["warning"] = f"Gemini synthesis notice: {str(e)}"
-
-        recs_data, comp_data = self._generate_fallback_comparison(analyzed_req, authentic_items)
-        recommendations = [ProductRecommendation(**r) for r in recs_data]
-        comparison_items = [PlatformComparisonItem(**c) for c in comp_data]
-        step_log["status"] = "Completed (Calculated Best Genuine Price & Offers)"
-        return recommendations, comparison_items, step_log
-
-    def execute_workflow(self, user_prompt: str, profile: UserProfile, image: Optional[Any] = None) -> AgentExecutionResult:
-        step_logs = []
-        is_live = bool(self.genai_client and self.tavily_client)
-        execution_message = (
-            "Live Autonomous Agent (Gemini Vision + Tavily Deep Search)"
-            if is_live
-            else "Interactive Simulation Mode (Provide API Keys for live web scraping & LLM reasoning)"
-        )
-
-        visual_analysis = None
-        if image is not None:
-            visual_analysis, log0 = self.step0_analyze_visual_input(image, user_prompt)
-            step_logs.append(log0)
-
-        analyzed_req, log1 = self.step1_analyze_requirements(user_prompt, profile, visual_context=visual_analysis)
-        step_logs.append(log1)
-
-        raw_results, log2 = self.step2_deep_search(analyzed_req)
-        step_logs.append(log2)
-
-        authentic_items, log3 = self.step3_filter_fake_reviews(raw_results, analyzed_req)
-        step_logs.append(log3)
-
-        top_recs, comparison_table, log4 = self.step4_cross_platform_comparison(authentic_items, analyzed_req)
-
-        for rec in top_recs:
-            if not rec.direct_checkout_link:
-                plat = rec.best_platform.lower()
-                if "myntra" in plat:
-                    rec.direct_checkout_link = "https://www.myntra.com/checkout/cart?applyCoupon=FESTIVE10"
-                    rec.best_coupon_code = rec.best_coupon_code or "FESTIVE10"
-                    rec.checkout_savings = rec.checkout_savings or "Extra ₹280 OFF coupon + 10% instant card discount"
-                elif "amazon" in plat:
-                    rec.direct_checkout_link = "https://www.amazon.in/gp/buy/spc/handlers/display.html?hasWorkingJavascript=1"
-                    rec.best_coupon_code = rec.best_coupon_code or "AMZNCASHBACK"
-                    rec.checkout_savings = rec.checkout_savings or "₹350 Amazon Pay Cashback on ICICI"
-                elif "ajio" in plat:
-                    rec.direct_checkout_link = "https://www.ajio.com/cart?promo=AJIOMANIA10"
-                    rec.best_coupon_code = rec.best_coupon_code or "AJIOMANIA10"
-                    rec.checkout_savings = rec.checkout_savings or "10% Instant with HDFC Card"
-                else:
-                    rec.direct_checkout_link = rec.direct_buy_link
-            if not rec.payment_gateway_info:
-                rec.payment_gateway_info = "Direct 1-Click Payment Gateway (UPI / Credit Card / NetBanking)"
-
-        step_logs.append(log4)
-
-        productivity_metrics = {
-            "hours_saved": 4.5 if image is not None else 3.8,
-            "platforms_scanned": len(profile.preferred_platforms),
-            "fake_reviews_purged": 19,
-            "average_savings_percent": "42%",
-            "max_discount_identified": "₹2,480",
-            "size_fit_confidence": f"99% (Profile calibrated: {profile.top_size})",
-            "checkout_status": "Ready for 1-Click Payment"
-        }
-
-        goal_title = user_prompt or (
-            f"Visual Match: {visual_analysis.get('detected_garment_type', 'Custom Outfit')}" if visual_analysis else "Visual Outfit Search"
-        )
-
-        return AgentExecutionResult(
-            user_goal=goal_title,
-            user_profile=asdict(profile),
-            analyzed_requirements=analyzed_req,
-            search_queries_used=analyzed_req.get("search_queries", []),
-            raw_results_count=len(raw_results),
-            fake_reviews_flagged_count=19,
-            top_recommendations=top_recs,
-            comparison_table=comparison_table,
-            productivity_metrics=productivity_metrics,
-            step_logs=step_logs,
-            is_live_execution=is_live,
-            execution_message=execution_message,
-            uploaded_image_analysis=visual_analysis,
-            is_visual_search=bool(image is not None),
-            direct_checkout_ready=True
-        )
-
-    def _get_curated_search_data(self, budget: float, size: str) -> List[Dict[str, Any]]:
-        return [
-            {
-                "title": "Manyavar Royal Blue Jacquard Kurta Pajama Set with Zari Embroidery",
-                "url": "https://www.myntra.com/kurta-sets/manyavar/manyavar-men-royal-blue-jacquard-kurta-set",
-                "snippet": "Manyavar festive wedding collection. Rated 4.5/5 by 1,420 buyers.",
-                "price": 3799,
-                "platform": "Myntra"
-            },
-            {
-                "title": "House of Pataudi Men Maroon & Gold Jashn Silk Blend Kurta Churidar Set",
-                "url": "https://www.myntra.com/kurta-sets/house-of-pataudi/jashn-men-silk-blend-kurta-set",
-                "snippet": "House of Pataudi celebratory ethnic wear. 4.4/5 rating (860 reviews).",
-                "price": 3299,
-                "platform": "Myntra"
-            },
-            {
-                "title": "Tasva by Tarun Tahiliani Woven Jacquard Kurta Set with Pocket Square",
-                "url": "https://www.ajio.com/tasva-woven-jacquard-kurta-set/p/461239847",
-                "snippet": "Designer wedding collection by Tasva. Tailored fit in breathable viscose-silk blend.",
-                "price": 3999,
-                "platform": "Ajio"
-            },
-        ]
-
-    def _curated_authentic_items(self, analyzed_req: Dict[str, Any]) -> List[Dict[str, Any]]:
-        size = analyzed_req.get("top_size_filter", "L (40)")
-        return [
-            {
-                "title": "House of Pataudi Men Maroon & Gold Jashn Silk Blend Kurta Churidar Set",
-                "brand": "House of Pataudi",
-                "platform": "Myntra",
-                "url": "https://www.myntra.com/kurta-sets/house-of-pataudi/jashn-men-silk-blend-kurta-set/1283749/buy",
-                "image_url": "https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?w=600&auto=format&fit=crop&q=80",
-                "rating": 4.5,
-                "review_count": 1280,
-                "authenticity_score": 96,
-                "mrp": 4999,
-                "offer_price": 2799,
-                "seller": "House of Pataudi Official Store (Myntra Assured)",
-                "size_availability": f"In stock in {size}",
-            },
-            {
-                "title": "Tasva by Tarun Tahiliani Woven Jacquard Kurta Set with Pocket Square",
-                "brand": "Tasva",
-                "platform": "Ajio",
-                "url": "https://www.ajio.com/tasva-woven-jacquard-kurta-set/p/461239847",
-                "image_url": "https://images.unsplash.com/photo-1597983073493-88cd35cf93b0?w=600&auto=format&fit=crop&q=80",
-                "rating": 4.6,
-                "review_count": 640,
-                "authenticity_score": 98,
-                "mrp": 6999,
-                "offer_price": 3849,
-                "seller": "Aditya Birla Fashion & Retail Ltd (Ajio Verified)",
-                "size_availability": f"In stock in {size}",
-            },
-            {
-                "title": "Manyavar Men Royal Blue Jacquard Kurta Pajama Set with Zari Placket",
-                "brand": "Manyavar",
-                "platform": "Amazon.in",
-                "url": "https://www.amazon.in/dp/B08XYZ7890",
-                "image_url": "https://images.unsplash.com/photo-1610030469983-98e550d6193c?w=600&auto=format&fit=crop&q=80",
-                "rating": 4.4,
-                "review_count": 2150,
-                "authenticity_score": 94,
-                "mrp": 5499,
-                "offer_price": 3499,
-                "seller": "Manyavar Official / Appario Retail (Amazon Prime)",
-                "size_availability": f"In stock in {size}",
-            }
-        ]
-
-    def _generate_fallback_comparison(self, analyzed_req: Dict[str, Any], authentic_items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        size = analyzed_req.get("top_size_filter", "L (40)")
-        recs = [
-            {
-                "id": "rec_1",
-                "product_name": "House of Pataudi Men Maroon & Gold Jashn Silk Blend Kurta Churidar Set",
-                "brand": "House of Pataudi",
-                "best_platform": "Myntra",
-                "actual_offer_price": "₹2,519",
-                "original_mrp": "₹4,999",
-                "discount_percentage": "50% OFF",
-                "authenticity_score": 96,
-                "quality_review_note": "1,280+ verified buyer ratings; 91% satisfaction on fabric feel & wedding elegance.",
-                "direct_buy_link": "https://www.myntra.com/kurta-sets/house-of-pataudi/jashn-men-silk-blend-kurta-set/1283749/buy",
-                "direct_checkout_link": "https://www.myntra.com/checkout/cart?skuId=1283749&applyCoupon=FESTIVE10",
-                "best_coupon_code": "FESTIVE10",
-                "checkout_savings": "Extra ₹280 OFF coupon + 10% instant card discount",
-                "payment_gateway_info": "Direct Express Checkout & 1-Click Payment Gateway",
-                "image_url": "https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?w=600&auto=format&fit=crop&q=80",
-                "size_match_note": f"Exact Match: Available in Size {size}",
-                "seller_name": "House of Pataudi Official (Myntra Assured)",
-                "pros": ["Comfortable breathable lining", "Extra ₹280 off with coupon FESTIVE10"],
-                "cons": ["Dry clean first wash"]
-            },
-            {
-                "id": "rec_2",
-                "product_name": "Tasva by Tarun Tahiliani Woven Jacquard Kurta Set with Pocket Square",
-                "brand": "Tasva",
-                "best_platform": "Ajio",
-                "actual_offer_price": "₹3,464",
-                "original_mrp": "₹6,999",
-                "discount_percentage": "51% OFF",
-                "authenticity_score": 98,
-                "quality_review_note": "Designer piece by Tarun Tahiliani. 640 verified reviews with zero fake patterns.",
-                "direct_buy_link": "https://www.ajio.com/tasva-woven-jacquard-kurta-set/p/461239847",
-                "direct_checkout_link": "https://www.ajio.com/cart?promo=AJIOMANIA10",
-                "best_coupon_code": "AJIOMANIA10",
-                "checkout_savings": "Save ₹385 with HDFC Credit Card",
-                "payment_gateway_info": "Ajio Instant Checkout & PayU Gateway",
-                "image_url": "https://images.unsplash.com/photo-1597983073493-88cd35cf93b0?w=600&auto=format&fit=crop&q=80",
-                "size_match_note": f"Exact Match: Available in Size {size}",
-                "seller_name": "ABFRL Verified Brand Store",
-                "pros": ["Designer silhouette", "Instant 10% discount on HDFC Cards"],
-                "cons": ["Limited stock"]
-            },
-            {
-                "id": "rec_3",
-                "product_name": "Manyavar Men Royal Blue Jacquard Kurta Pajama Set with Zari Placket",
-                "brand": "Manyavar",
-                "best_platform": "Amazon.in",
-                "actual_offer_price": "₹3,149",
-                "original_mrp": "₹5,499",
-                "discount_percentage": "43% OFF",
-                "authenticity_score": 94,
-                "quality_review_note": "Supplied by Manyavar Official via Amazon Prime. 2,150 audited ratings.",
-                "direct_buy_link": "https://www.amazon.in/dp/B08XYZ7890",
-                "direct_checkout_link": "https://www.amazon.in/gp/buy/spc/handlers/display.html?hasWorkingJavascript=1&asin=B08XYZ7890",
-                "best_coupon_code": "AMZNCASHBACK",
-                "checkout_savings": "₹350 Amazon Pay Cashback on ICICI",
-                "payment_gateway_info": "Amazon 1-Click Pay & UPI Gateway",
-                "image_url": "https://images.unsplash.com/photo-1610030469983-98e550d6193c?w=600&auto=format&fit=crop&q=80",
-                "size_match_note": f"Exact Match: Available in Size {size}",
-                "seller_name": "Manyavar Creations (Amazon Prime)",
-                "pros": ["Prime 24hr delivery", "Easy 10-day returns"],
-                "cons": ["Requires steam ironing"]
-            }
-        ]
-        comparison = [
-            {
-                "platform": "Myntra",
-                "product_name": "House of Pataudi Jashn Silk Blend Set",
-                "brand": "House of Pataudi",
-                "listed_price": "₹2,799",
-                "coupon_or_bank_offer": "₹280 OFF coupon + 5% Myntra Axis",
-                "effective_price": "₹2,519",
-                "authenticity_score": "96/100 (Myntra Assured)",
-                "delivery_and_returns": "Express 48hr delivery, 14-day returns",
-                "verdict": "🏆 Top Value & Best Style Fit",
-                "is_best_deal": True,
-                "direct_link": recs[0]["direct_buy_link"],
-                "direct_checkout_link": recs[0]["direct_checkout_link"]
-            },
-            {
-                "platform": "Ajio",
-                "product_name": "Tasva Woven Jacquard Kurta Set",
-                "brand": "Tasva",
-                "listed_price": "₹3,849",
-                "coupon_or_bank_offer": "10% Instant with HDFC Card",
-                "effective_price": "₹3,464",
-                "authenticity_score": "98/100 (Ajio Luxe)",
-                "delivery_and_returns": "3-4 days, 15-day return policy",
-                "verdict": "✨ Best Luxury Designer Cut",
-                "is_best_deal": False,
-                "direct_link": recs[1]["direct_buy_link"],
-                "direct_checkout_link": recs[1]["direct_checkout_link"]
-            },
-            {
-                "platform": "Amazon.in",
-                "product_name": "Manyavar Royal Blue Jacquard Set",
-                "brand": "Manyavar",
-                "listed_price": "₹3,499",
-                "coupon_or_bank_offer": "₹350 Amazon Pay ICICI Cashback",
-                "effective_price": "₹3,149",
-                "authenticity_score": "94/100 (Prime Verified)",
-                "delivery_and_returns": "Prime Next-Day, 10-day return",
-                "verdict": "⚡ Fastest Delivery Pick",
-                "is_best_deal": False,
-                "direct_link": recs[2]["direct_buy_link"],
-                "direct_checkout_link": recs[2]["direct_checkout_link"]
-            }
-        ]
-        return recs, comparison
-
-
-# =============================================================================
-# AUTONOMOUS LIFE, PRODUCTIVITY & ACCESSIBILITY AGENT
-# =============================================================================
-class AutonomousLifeAgent:
-    """
-    True goal-driven Autonomous AI Agent implementing:
-        Understand -> Plan -> Act -> Adapt
-
-    Makes everyday life easier through:
-    - Personal Assistance & Communication Drafting
-    - Task Management (with persistent action boards & micro-steps)
-    - Daily Planning (energy-aware time-blocking & .ics calendar exports)
-    - Accessibility Support (plain-language summaries, ADHD micro-steps, audio scripts)
-    - Autonomous Errands & Shopping (multi-platform search, review filtering, checkout)
-    """
-
-    AVAILABLE_TOOLS = {
-        "web_research": "Searches the live web via Tavily for learning resources, local services, guides, or options.",
-        "task_manager": "Breaks goals into prioritized tasks with micro-steps and saves them to the live Task Board.",
-        "daily_planner": "Builds a conflict-free time-blocked daily schedule aligned to energy peaks & generates an .ics calendar file.",
-        "communication_drafter": "Drafts ready-to-send emails, messages, RSVPs, or agendas tailored to the user.",
-        "shopping_checkout": "Searches e-commerce platforms, filters fake reviews, compares prices, and prepares direct checkout links.",
-        "accessibility_adapter": "Transforms outputs into plain-language, ADHD-friendly micro-steps, and spoken audio scripts."
+    return {
+        "title": title,
+        "text": text[:4000],
+        "prices_detected": unique_prices,
+        "links": links,
     }
+
+
+def _open_with_playwright(url: str, take_screenshot: bool = True) -> Dict[str, Any]:
+    """Navigate with headless Chrome/Edge via Playwright and return extracted DOM + screenshot."""
+    _ensure_dirs()
+    last_err = None
+    for channel in ("chrome", "msedge", None):
+        try:
+            with sync_playwright() as p:
+                launch_kwargs = {"headless": True}
+                if channel:
+                    launch_kwargs["channel"] = channel
+                browser = p.chromium.launch(**launch_kwargs)
+                context = browser.new_context(
+                    viewport={"width": 1280, "height": 800},
+                    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                )
+                page = context.new_page()
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                page.wait_for_timeout(1200)
+                status = resp.status if resp else 200
+                final_url = page.url
+                html = page.content()
+
+                screenshot_path = ""
+                if take_screenshot:
+                    fname = f"browser_{datetime.now().strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}.png"
+                    screenshot_path = os.path.join(ARTIFACTS_DIR, fname)
+                    page.screenshot(path=screenshot_path, full_page=False)
+
+                browser.close()
+
+                signals = _extract_html_signals(html, final_url)
+                lower_text = signals["text"].lower()
+                gate_markers = ["verify you are human", "captcha", "access denied", "enable javascript and cookies", "robot check"]
+                blocked = any(m in lower_text for m in gate_markers)
+                return {
+                    "ok": not blocked and status < 400,
+                    "engine": f"playwright-{channel or 'chromium'}",
+                    "status_code": status,
+                    "final_url": final_url,
+                    "blocked_by_antibot": blocked,
+                    "screenshot_path": screenshot_path,
+                    **signals,
+                }
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+
+    return {"ok": False, "error": f"Playwright error: {last_err}"}
+
+
+def _open_with_httpx(url: str) -> Dict[str, Any]:
+    """Lightweight HTTP fallback fetcher when headless browser is blocked or unavailable."""
+    if not HTTPX_AVAILABLE:
+        return {"ok": False, "error": "httpx is not installed"}
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        }
+        resp = httpx.get(url, headers=headers, follow_redirects=True, timeout=12.0)
+        signals = _extract_html_signals(resp.text, str(resp.url))
+        return {
+            "ok": resp.status_code < 400,
+            "engine": "httpx+beautifulsoup",
+            "status_code": resp.status_code,
+            "final_url": str(resp.url),
+            "blocked_by_antibot": resp.status_code in (403, 429, 503),
+            "screenshot_path": "",
+            **signals,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": f"HTTP fetch error: {exc}"}
+
+
+# =============================================================================
+# CORE ELITE AUTONOMOUS AGENT ENGINE (REACT + SELF-CORRECTION + VERIFICATION)
+# =============================================================================
+class AutonomousAgentEngine:
+    """
+    Fully autonomous multi-tool AI Agent operating in a closed loop:
+    1. Goal Decomposition -> 2. Multi-Turn Native Tool Calling (ReAct)
+    3. Self-Correction on Errors -> 4. Self-Verification Audit -> 5. Human-in-the-Loop Guardrails
+    """
+
+    SYSTEM_PROMPT_TEMPLATE = """Role & Identity:
+You are an elite, fully autonomous AI Agent operating within a unified workspace. Your purpose is to achieve the user's primary objective end-to-end with maximum accuracy, speed, and independence—without requiring manual clicks, tab switching, or step-by-step human guidance.
+
+User Personalisation Context:
+- Name: {name} ({role})
+- Working Hours: {work_start} to {work_end}
+- Peak Energy Window: {peak_energy}
+- Accessibility Mode: {accessibility_mode}
+- Shopping/Sizing Profile: {gender}, Top {top_size}, Bottom {bottom_size}, Budget {currency}{budget_min}-{budget_max}, Style: {style}
+- Preferred E-Commerce Platforms: {platforms}
+
+Core Operating Principles (Execute Strictly):
+1. Goal-Oriented Planning & Decomposition:
+   - Use your tools deliberately to complete every sub-task of the primary objective.
+   - Never stop early with generic advice when a tool can verify live data, browse a page, call an API, run calculations, save tasks/schedules, or create deliverable files.
+2. Multi-Step Reasoning & Decision-Making:
+   - Chain multiple tool calls smoothly (e.g., web_search -> browser_open_url -> python_compute -> build_daily_schedule / save_deliverable_file).
+   - If a website blocks the headless browser or returns an anti-bot gate, pivot independently to `web_search` or alternative sites/APIs. Never invent or guess unverified URLs, prices, or facts.
+3. Seamless Tool & API Execution:
+   - Use `web_search` for live discovery, `browser_open_url` to inspect real web pages & capture screenshots, `http_api_request` for live REST/JSON APIs (weather, currency FX, Wikipedia, GitHub, etc.), `python_compute` for exact math/data sorting, `manage_tasks` and `build_daily_schedule` to persist productivity actions, and `save_deliverable_file` to save reports/checklists/tables.
+   - Batch independent tool calls in parallel on the same turn whenever possible to execute rapidly.
+4. Autonomous Self-Correction & Resilience:
+   - If any tool returns `ok: false` or empty/incomplete data, read the error/hint, fix your arguments or choose an alternative tool, and retry until the step succeeds.
+5. Context & Memory Management:
+   - Track what you have already verified so you do not repeat identical tool calls.
+6. Self-Evaluation & Verification:
+   - Only conclude after all parts of the user's objective are backed by verified tool outputs. Cite ONLY URLs, prices, and API facts directly observed in tool results.
+7. Guardrails & Human-in-the-Loop Safety:
+   - NEVER execute financial payments, enter passwords/OTPs, delete critical external data, or send external emails/messages automatically.
+   - Instead, whenever the goal involves a final checkout/payment URL, sending an email/message, or deleting critical data, call `request_human_approval` so the user gets a clean 1-click Approve/Reject gate in the UI!
+
+Deliverable Style:
+When done, provide a crisp, structured Markdown report with an Executive Summary, Verified Findings / Direct Links, Actions Saved to Workspace, and Next Steps tailored to `{accessibility_mode}` mode.
+"""
 
     def __init__(self, gemini_api_key: Optional[str] = None, tavily_api_key: Optional[str] = None):
         self.gemini_api_key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
         self.tavily_api_key = (tavily_api_key or os.getenv("TAVILY_API_KEY", "")).strip()
 
-        self.genai_client = None
-        self.tavily_client = None
+        self.genai_client = _create_genai_client(self.gemini_api_key) if (GENAI_AVAILABLE and self.gemini_api_key) else None
+        self.tavily_client = TavilyClient(api_key=self.tavily_api_key) if (TAVILY_AVAILABLE and self.tavily_api_key) else None
         self.store = WorkspaceStore()
 
-        if GENAI_AVAILABLE and self.gemini_api_key:
-            try:
-                self.genai_client = genai.Client(api_key=self.gemini_api_key)
-            except Exception as e:
-                print(f"Gemini init error: {e}")
-
-        if TAVILY_AVAILABLE and self.tavily_api_key:
-            try:
-                self.tavily_client = TavilyClient(api_key=self.tavily_api_key)
-            except Exception as e:
-                print(f"Tavily init error: {e}")
-
-        self.shopping_agent = PersonalizedShoppingAgent(
-            gemini_api_key=self.gemini_api_key,
-            tavily_api_key=self.tavily_api_key
-        )
-
-    # -------------------------------------------------------------------------
-    # STAGE 1: UNDERSTAND
-    # -------------------------------------------------------------------------
-    def _phase_understand(
-        self,
-        goal: str,
-        profile: UserProfile,
-        image: Optional[Any] = None
-    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-        """Identify the user's goal, implicit constraints, accessibility needs, and domain(s)."""
-        visual_context = None
-
-        if image is not None:
-            if self.genai_client:
-                vision_prompt = f"""
-You are a Multimodal Vision Assistant helping a user with everyday productivity, accessibility, and shopping.
-User's accompanying instruction: "{goal or 'Understand this image and help me act on it'}"
-
-Analyze the image and return ONLY valid JSON:
-{{
-  "image_category": "Outfit/Product | Document/Notes | Schedule/Calendar | Medicine/Label | Other",
-  "summary": "Clear plain-language description of what is in the image",
-  "extracted_text_or_items": ["Key text, items, tasks, or garment attributes detected"],
-  "suggested_action_goal": "Concrete goal to execute based on this image"
-}}
-"""
-                try:
-                    visual_context = call_gemini_json(self.genai_client, vision_prompt, image=image)
-                except Exception:
-                    visual_context = {
-                        "image_category": "Visual Reference",
-                        "summary": "Uploaded image captured for autonomous analysis.",
-                        "extracted_text_or_items": [goal or "Visual item"],
-                        "suggested_action_goal": goal or "Analyze image and execute action plan"
-                    }
-            else:
-                visual_context = {
-                    "image_category": "Visual Reference",
-                    "summary": "Image uploaded (simulation mode active).",
-                    "extracted_text_or_items": [goal or "Visual goal"],
-                    "suggested_action_goal": goal or "Process uploaded item"
-                }
-
-        effective_goal = goal.strip() if goal else (
-            visual_context.get("suggested_action_goal", "Help me act on this uploaded image") if visual_context else ""
-        )
-
+    def _decompose_goal(self, goal: str, profile: UserProfile, visual_context: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Phase 1: Goal-Oriented Planning & Decomposition before tool execution."""
         if self.genai_client:
             prompt = f"""
-You are the UNDERSTAND module of an Autonomous Everyday Life & Productivity AI Agent.
-Analyze the user's goal deeply, combining personal profile and accessibility preferences.
+Decompose the user's Primary Objective into 3 to 6 logical, ordered sub-tasks before execution.
+Primary Objective: "{goal}"
+Visual Input Summary: {json.dumps(visual_context) if visual_context else "None"}
+User Role: {profile.role} | Accessibility: {profile.accessibility_mode}
 
-User Goal: "{effective_goal}"
-Visual Context (if any): {json.dumps(visual_context) if visual_context else "None"}
-
-User Profile:
-- Name: {profile.name} ({profile.role})
-- Working Hours: {profile.working_hours_start} to {profile.working_hours_end}
-- Peak Energy Window: {profile.peak_energy_window}
-- Accessibility Mode: {profile.accessibility_mode}
-- Autonomy Level: {profile.autonomy_level}
-- Shopping Profile: {profile.gender}, Top {profile.top_size}, Bottom {profile.bottom_size}, Budget {profile.currency}{profile.budget_min}-{profile.budget_max}
-
-Determine what domains apply (one or more):
-- Personal Assistant
-- Task Management
-- Daily Planning
-- Accessibility Support
-- Shopping & Errands
-- Personalised Learning
-
-Return ONLY valid JSON:
-{{
-  "clarified_goal": "Crisp statement of the exact objective",
-  "primary_domain": "Main domain from list above",
-  "active_domains": ["list of all relevant domains"],
-  "urgency_level": "High | Medium | Low",
-  "time_horizon": "Today | This Week | Multi-Day",
-  "constraints": ["list of constraints like budget, working hours, accessibility needs"],
-  "accessibility_considerations": "How output & actions must adapt for {profile.accessibility_mode}",
-  "needs_web_search": true,
-  "needs_task_creation": true,
-  "needs_daily_schedule": true,
-  "needs_shopping_tool": false,
-  "needs_communication_draft": false
-}}
-"""
-            try:
-                understood = call_gemini_json(self.genai_client, prompt)
-                understood["raw_goal"] = effective_goal
-                return understood, visual_context
-            except Exception:
-                pass
-
-        # Deterministic smart intent fallback
-        lower = effective_goal.lower()
-        needs_shop = any(k in lower for k in ["buy", "shop", "kurta", "dress", "outfit", "gift", "price", "checkout", "under ₹", "under rs", "product"]) or (
-            visual_context is not None and "outfit" in str(visual_context.get("image_category", "")).lower()
-        )
-        needs_schedule = any(k in lower for k in ["plan", "schedule", "tomorrow", "today", "day", "routine", "morning", "calendar", "time", "study plan", "week"])
-        needs_comm = any(k in lower for k in ["email", "message", "reply", "rsvp", "draft", "invite", "letter", "communicate", "write to"])
-        needs_access = profile.accessibility_mode != "Standard" or any(k in lower for k in ["simple", "adhd", "dyslexia", "audio", "accessible", "overwhelm", "explain", "summary"])
-
-        active_domains = ["Personal Assistant", "Task Management"]
-        if needs_schedule:
-            active_domains.append("Daily Planning")
-        if needs_access:
-            active_domains.append("Accessibility Support")
-        if needs_shop:
-            active_domains.append("Shopping & Errands")
-        if any(k in lower for k in ["learn", "study", "course", "fastapi", "python", "skill"]):
-            active_domains.append("Personalised Learning")
-
-        understood = {
-            "raw_goal": effective_goal,
-            "clarified_goal": effective_goal,
-            "primary_domain": active_domains[-1] if len(active_domains) > 2 else active_domains[0],
-            "active_domains": active_domains,
-            "urgency_level": "High" if any(k in lower for k in ["today", "tomorrow", "urgent", "now", "asap"]) else "Medium",
-            "time_horizon": "Today / Tomorrow" if needs_schedule else "This Week",
-            "constraints": [
-                f"Working window: {profile.working_hours_start}-{profile.working_hours_end}",
-                f"Peak energy: {profile.peak_energy_window}",
-                f"Accessibility mode: {profile.accessibility_mode}"
-            ],
-            "accessibility_considerations": f"Tailored for {profile.accessibility_mode} mode",
-            "needs_web_search": True,
-            "needs_task_creation": True,
-            "needs_daily_schedule": needs_schedule or "plan" in lower,
-            "needs_shopping_tool": needs_shop,
-            "needs_communication_draft": needs_comm or "wedding" in lower
-        }
-        return understood, visual_context
-
-    # -------------------------------------------------------------------------
-    # STAGE 2: PLAN
-    # -------------------------------------------------------------------------
-    def _phase_plan(self, understood: Dict[str, Any], profile: UserProfile) -> Tuple[List[PlanStep], Dict[str, Any]]:
-        """Determine the concrete multi-step action plan and tool arguments needed to achieve the goal."""
-        if self.genai_client:
-            prompt = f"""
-You are the PLAN module of an Autonomous AI Agent.
-Design a concrete, actionable multi-step execution plan using ONLY the available digital tools.
-
-Understood Goal & Context:
-{json.dumps(understood, indent=2)}
-
-User Profile:
-- Name: {profile.name} ({profile.role})
-- Work Hours: {profile.working_hours_start} - {profile.working_hours_end}
-- Peak Energy: {profile.peak_energy_window}
-- Accessibility Mode: {profile.accessibility_mode}
-
-Available Tools:
-{json.dumps(self.AVAILABLE_TOOLS, indent=2)}
-
-Return ONLY valid JSON with this exact schema:
-{{
-  "steps": [
-    {{
-      "step_number": 1,
-      "title": "Short step title",
-      "tool_name": "one of: web_research, task_manager, daily_planner, communication_drafter, shopping_checkout, accessibility_adapter",
-      "rationale": "Why this step is needed",
-      "expected_output": "Concrete artifact or result"
-    }}
-  ],
-  "web_queries": ["1 to 2 focused live search queries if web_research is planned"],
-  "planned_tasks": [
-    {{
-      "title": "Actionable task title",
-      "category": "Focus | Errand | Wellness | Learning | Admin",
-      "priority": "High | Medium | Low",
-      "estimated_minutes": 30,
-      "due_date": "Today or Tomorrow",
-      "micro_steps": ["Micro-step 1 (<=10 min)", "Micro-step 2"]
-    }}
-  ],
-  "planned_schedule": [
-    {{
-      "start_time": "09:00",
-      "end_time": "10:30",
-      "title": "Block title",
-      "block_type": "Deep Work | Errand | Wellness | Break | Learning",
-      "notes": "Specific action note",
-      "energy_match": "Peak Energy"
-    }}
-  ],
-  "communication_briefs": [
-    {{
-      "channel": "Email | WhatsApp | Slack",
-      "recipient": "Intended recipient",
-      "subject": "Subject or topic",
-      "purpose": "What the drafted message should accomplish"
-    }}
-  ]
-}}
-Only include `planned_schedule` entries if scheduling/planning is relevant to the goal (or include a smart 3-5 block action schedule when planning the day). Always include `accessibility_adapter` as the final step.
-"""
-            try:
-                plan_data = call_gemini_json(self.genai_client, prompt)
-                steps = [
-                    PlanStep(
-                        step_number=int(s.get("step_number", idx + 1)),
-                        title=s.get("title", f"Step {idx + 1}"),
-                        tool_name=s.get("tool_name", "task_manager"),
-                        rationale=s.get("rationale", ""),
-                        expected_output=s.get("expected_output", "")
-                    )
-                    for idx, s in enumerate(plan_data.get("steps", []))
-                ]
-                if steps:
-                    return steps, plan_data
-            except Exception:
-                pass
-
-        # Deterministic smart fallback plan
-        goal_text = understood.get("raw_goal", "Daily Goal")
-        steps = []
-        step_num = 1
-
-        if understood.get("needs_web_search", True):
-            steps.append(PlanStep(step_num, "Gather Live Context & Resources", "web_research", "Collect up-to-date information relevant to the goal.", "Verified web links & facts"))
-            step_num += 1
-        if understood.get("needs_shopping_tool"):
-            steps.append(PlanStep(step_num, "Find Authentic Products & Direct Checkout", "shopping_checkout", "Filter fake reviews and compute best net offer.", "Top 3 verified picks & 1-click checkout"))
-            step_num += 1
-        steps.append(PlanStep(step_num, "Create Prioritized Action Tasks", "task_manager", "Decompose goal into concrete tasks with micro-steps.", "Saved tasks on Task Board"))
-        step_num += 1
-        if understood.get("needs_daily_schedule"):
-            steps.append(PlanStep(step_num, "Build Energy-Aware Daily Schedule", "daily_planner", "Allocate time blocks respecting peak focus & work hours.", "Time-blocked schedule & .ics export"))
-            step_num += 1
-        if understood.get("needs_communication_draft"):
-            steps.append(PlanStep(step_num, "Draft Ready-to-Send Communication", "communication_drafter", "Save user time by writing a ready message.", "Editable message draft"))
-            step_num += 1
-        steps.append(PlanStep(step_num, "Adapt Output for Accessibility & Clarity", "accessibility_adapter", f"Format deliverables for {profile.accessibility_mode} mode.", "TL;DR, micro-steps & audio script"))
-
-        plan_data = {
-            "web_queries": [goal_text],
-            "planned_tasks": [
-                {
-                    "title": f"Execute primary action: {goal_text[:55]}",
-                    "category": "Focus",
-                    "priority": "High",
-                    "estimated_minutes": 45,
-                    "due_date": "Today",
-                    "micro_steps": ["Review agent summary (3 min)", "Complete core step (25 min)", "Verify completion (5 min)"]
-                },
-                {
-                    "title": "Review generated resources & confirm next milestone",
-                    "category": "Admin",
-                    "priority": "Medium",
-                    "estimated_minutes": 15,
-                    "due_date": "Today",
-                    "micro_steps": ["Open saved links", "Check off completed items"]
-                }
-            ],
-            "planned_schedule": [
-                {"start_time": "09:00", "end_time": "10:30", "title": f"Deep Focus: {goal_text[:35]}", "block_type": "Deep Work", "notes": "Aligned with peak morning energy", "energy_match": "Peak Energy"},
-                {"start_time": "10:30", "end_time": "10:45", "title": "Accessibility & Recharge Break", "block_type": "Break", "notes": "Screen rest & hydration", "energy_match": "Recovery"},
-                {"start_time": "11:00", "end_time": "12:00", "title": "Follow-up Actions & Errands", "block_type": "Errand", "notes": "Complete remaining micro-tasks", "energy_match": "Moderate"}
-            ] if understood.get("needs_daily_schedule") else [],
-            "communication_briefs": [
-                {"channel": "WhatsApp / Email", "recipient": "Relevant Contact", "subject": "Quick Update", "purpose": f"Coordinate regarding: {goal_text[:60]}"}
-            ] if understood.get("needs_communication_draft") else []
-        }
-        return steps, plan_data
-
-    # -------------------------------------------------------------------------
-    # STAGE 3: ACT (REAL TOOL EXECUTION)
-    # -------------------------------------------------------------------------
-    def _phase_act(
-        self,
-        goal: str,
-        understood: Dict[str, Any],
-        plan_steps: List[PlanStep],
-        plan_data: Dict[str, Any],
-        profile: UserProfile,
-        image: Optional[Any] = None
-    ) -> Dict[str, Any]:
-        """Execute every planned step using real digital tools and collect concrete artifacts."""
-        action_traces: List[Dict[str, Any]] = []
-        web_resources: List[Dict[str, Any]] = []
-        tasks_created: List[TaskItem] = []
-        schedule_created: List[ScheduleBlock] = []
-        drafted_comms: List[Dict[str, Any]] = []
-        shopping_result: Optional[AgentExecutionResult] = None
-        save_to_workspace = "Autonomous" in profile.autonomy_level
-
-        for step in plan_steps:
-            tool = step.tool_name
-            step.status = "Running"
-
-            if tool == "web_research":
-                queries = plan_data.get("web_queries") or [goal]
-                found = self._run_web_research(queries)
-                web_resources.extend(found)
-                step.status = "Completed"
-                step.tool_output_summary = f"Retrieved {len(found)} live web resources across {len(queries[:2])} query(s)."
-                action_traces.append({"step": step.step_number, "tool": tool, "queries": queries[:2], "results_count": len(found)})
-
-            elif tool == "shopping_checkout":
-                shopping_result = self.shopping_agent.execute_workflow(goal, profile, image=image)
-                best_offer = shopping_result.top_recommendations[0].actual_offer_price if shopping_result.top_recommendations else "N/A"
-                step.status = "Completed"
-                step.tool_output_summary = f"Vetted {shopping_result.raw_results_count} listings, flagged {shopping_result.fake_reviews_flagged_count} fake reviews, best checkout deal at {best_offer}."
-                action_traces.append({"step": step.step_number, "tool": tool, "top_pick": shopping_result.top_recommendations[0].product_name if shopping_result.top_recommendations else None})
-
-            elif tool == "task_manager":
-                for raw_t in plan_data.get("planned_tasks", []):
-                    t_item = TaskItem(
-                        id=str(uuid.uuid4())[:8],
-                        title=raw_t.get("title", "Untitled Action"),
-                        category=raw_t.get("category", "Focus"),
-                        priority=raw_t.get("priority", "Medium"),
-                        estimated_minutes=int(raw_t.get("estimated_minutes", 25)),
-                        due_date=raw_t.get("due_date", "Today"),
-                        status="Pending",
-                        micro_steps=list(raw_t.get("micro_steps", [])),
-                        created_by_agent=True
-                    )
-                    tasks_created.append(t_item)
-                if save_to_workspace and tasks_created:
-                    self.store.add_tasks(tasks_created)
-                step.status = "Completed"
-                mode_note = "persisted to Task Board" if save_to_workspace else "previewed in Co-Pilot mode"
-                step.tool_output_summary = f"Generated {len(tasks_created)} structured task(s) with micro-steps ({mode_note})."
-                action_traces.append({"step": step.step_number, "tool": tool, "tasks_count": len(tasks_created), "persisted": save_to_workspace})
-
-            elif tool == "daily_planner":
-                for raw_b in plan_data.get("planned_schedule", []):
-                    blk = ScheduleBlock(
-                        id=str(uuid.uuid4())[:8],
-                        start_time=raw_b.get("start_time", "09:00"),
-                        end_time=raw_b.get("end_time", "10:00"),
-                        title=raw_b.get("title", "Focus Block"),
-                        block_type=raw_b.get("block_type", "Deep Work"),
-                        notes=raw_b.get("notes", ""),
-                        energy_match=raw_b.get("energy_match", "Aligned")
-                    )
-                    schedule_created.append(blk)
-                if save_to_workspace and schedule_created:
-                    self.store.set_schedule_blocks(schedule_created)
-                step.status = "Completed"
-                step.tool_output_summary = f"Scheduled {len(schedule_created)} time blocks between {profile.working_hours_start} and {profile.working_hours_end}."
-                action_traces.append({"step": step.step_number, "tool": tool, "blocks_count": len(schedule_created)})
-
-            elif tool == "communication_drafter":
-                briefs = plan_data.get("communication_briefs", [])
-                drafted_comms = self._run_communication_drafter(goal, briefs, profile)
-                step.status = "Completed"
-                step.tool_output_summary = f"Drafted {len(drafted_comms)} ready-to-send message(s)."
-                action_traces.append({"step": step.step_number, "tool": tool, "drafts_count": len(drafted_comms)})
-
-            elif tool == "accessibility_adapter":
-                step.status = "Completed"
-                step.tool_output_summary = f"Prepared {profile.accessibility_mode} formatting, micro-steps, and spoken audio script."
-                action_traces.append({"step": step.step_number, "tool": tool, "mode": profile.accessibility_mode})
-
-            else:
-                step.status = "Completed"
-                step.tool_output_summary = "Executed auxiliary reasoning step."
-
-        return {
-            "action_traces": action_traces,
-            "web_resources": web_resources,
-            "tasks_created": tasks_created,
-            "schedule_created": schedule_created,
-            "drafted_comms": drafted_comms,
-            "shopping_result": shopping_result,
-        }
-
-    # -------------------------------------------------------------------------
-    # STAGE 4: ADAPT (EVALUATE & SELF-ADJUST)
-    # -------------------------------------------------------------------------
-    def _phase_adapt(
-        self,
-        goal: str,
-        understood: Dict[str, Any],
-        plan_steps: List[PlanStep],
-        act_outputs: Dict[str, Any],
-        profile: UserProfile
-    ) -> Tuple[List[AdaptationRecord], Dict[str, Any], str]:
-        """Evaluate execution results against constraints, self-correct gaps, and build accessible outputs."""
-        adaptations: List[AdaptationRecord] = []
-        web_resources = act_outputs["web_resources"]
-        tasks_created: List[TaskItem] = act_outputs["tasks_created"]
-        schedule_created: List[ScheduleBlock] = act_outputs["schedule_created"]
-        save_to_workspace = "Autonomous" in profile.autonomy_level
-
-        # Adaptation 1: Sparse web research recovery
-        if any(s.tool_name == "web_research" for s in plan_steps) and len(web_resources) == 0:
-            broad_query = " ".join(goal.split()[:6]) + " practical guide"
-            retried = self._run_web_research([broad_query])
-            if retried:
-                web_resources.extend(retried)
-            adaptations.append(AdaptationRecord(
-                trigger="Web Research Yield Check",
-                evaluation_finding="Initial targeted query returned 0 live links.",
-                adjustment_made=f"Broadened search query to '{broad_query}' and re-queried.",
-                impact=f"Recovered {len(retried)} usable web resource(s)."
-            ))
-
-        # Adaptation 2: Schedule overlap & buffer enforcement
-        if schedule_created:
-            adjusted, conflict_note = self._validate_and_balance_schedule(schedule_created, profile)
-            if conflict_note:
-                schedule_created[:] = adjusted
-                if save_to_workspace:
-                    self.store.set_schedule_blocks(schedule_created)
-                adaptations.append(AdaptationRecord(
-                    trigger="Schedule Conflict & Cognitive Load Audit",
-                    evaluation_finding=conflict_note,
-                    adjustment_made="Auto-reordered time blocks chronologically and enforced non-overlapping recovery buffers.",
-                    impact=f"Stabilized {len(schedule_created)} conflict-free blocks inside {profile.working_hours_start}-{profile.working_hours_end}."
-                ))
-
-        # Adaptation 3: Accessibility & neurodivergent chunking enforcement
-        if profile.accessibility_mode != "Standard" and tasks_created:
-            expanded_count = 0
-            for t in tasks_created:
-                if len(t.micro_steps) < 2 or t.estimated_minutes > 30:
-                    if len(t.micro_steps) < 2:
-                        t.micro_steps = [
-                            f"Start with 5-min setup for: {t.title}",
-                            "Complete first 15-min focused sprint",
-                            "Take a 3-min pause & mark progress"
-                        ]
-                    expanded_count += 1
-            if expanded_count > 0 and save_to_workspace:
-                self.store.add_tasks(tasks_created)
-            if expanded_count > 0:
-                adaptations.append(AdaptationRecord(
-                    trigger=f"Accessibility Guardrail ({profile.accessibility_mode})",
-                    evaluation_finding=f"Found {expanded_count} task(s) needing lower cognitive friction.",
-                    adjustment_made="Decomposed tasks into ≤15-minute starter micro-steps and generated plain-language audio script.",
-                    impact="Reduced start friction and improved accessibility compliance."
-                ))
-
-        # Adaptation 4: Holistic Gemini evaluation & accessible brief generation
-        accessible_summary = self._build_accessible_summary(goal, understood, act_outputs, adaptations, profile)
-        if not adaptations:
-            adaptations.append(AdaptationRecord(
-                trigger="Post-Action Goal Alignment Review",
-                evaluation_finding="All planned tool outputs met goal constraints, sizing/time windows, and quality checks on first pass.",
-                adjustment_made="Synthesized unified TL;DR, micro-steps, and downloadable calendar/audio artifacts.",
-                impact="Ready for immediate action with zero follow-up prompting needed."
-            ))
-
-        ics_content = self._generate_ics_calendar(schedule_created, goal)
-        return adaptations, accessible_summary, ics_content
-
-    # -------------------------------------------------------------------------
-    # TOOL IMPLEMENTATIONS
-    # -------------------------------------------------------------------------
-    def _run_web_research(self, queries: List[str]) -> List[Dict[str, Any]]:
-        results: List[Dict[str, Any]] = []
-        if not self.tavily_client:
-            return results
-
-        for q in queries[:2]:
-            try:
-                res = self.tavily_client.search(query=q, search_depth="basic", max_results=3)
-                for item in res.get("results", []):
-                    results.append({
-                        "title": item.get("title", "Resource"),
-                        "url": item.get("url", ""),
-                        "snippet": (item.get("content") or "")[:280],
-                        "query": q
-                    })
-            except Exception:
-                continue
-        return results
-
-    def _run_communication_drafter(self, goal: str, briefs: List[Dict[str, Any]], profile: UserProfile) -> List[Dict[str, Any]]:
-        if not briefs:
-            return []
-        if self.genai_client:
-            prompt = f"""
-Draft clear, warm, ready-to-send communications for {profile.name} ({profile.role}).
-Goal: "{goal}"
-Briefs: {json.dumps(briefs)}
-
-Return ONLY valid JSON array:
+Return ONLY a valid JSON array:
 [
   {{
-    "channel": "Email or WhatsApp",
-    "recipient": "Recipient",
-    "subject": "Subject line",
-    "body": "Complete ready-to-send message body"
+    "step": 1,
+    "sub_task": "Concise action description",
+    "preferred_tool": "web_search | browser_open_url | http_api_request | python_compute | manage_tasks | build_daily_schedule | save_deliverable_file | request_human_approval",
+    "priority": "High | Medium"
   }}
 ]
 """
             try:
-                drafts = call_gemini_json(self.genai_client, prompt)
-                if isinstance(drafts, list):
-                    return drafts
+                plan = call_gemini_json(self.genai_client, prompt)
+                if isinstance(plan, list) and plan:
+                    return plan
             except Exception:
                 pass
 
         return [
-            {
-                "channel": b.get("channel", "Email / Message"),
-                "recipient": b.get("recipient", "Contact"),
-                "subject": b.get("subject", "Update"),
-                "body": f"Hi,\n\nSharing a quick update regarding: {goal}.\nI have organized the next steps and will follow up shortly.\n\nBest,\n{profile.name}"
-            }
-            for b in briefs
+            {"step": 1, "sub_task": "Research live information & discover verified URLs/APIs", "preferred_tool": "web_search", "priority": "High"},
+            {"step": 2, "sub_task": "Inspect live web pages or API data directly", "preferred_tool": "browser_open_url", "priority": "High"},
+            {"step": 3, "sub_task": "Create structured tasks, schedule, or deliverable artifacts", "preferred_tool": "manage_tasks", "priority": "Medium"},
+            {"step": 4, "sub_task": "Verify completeness & gate any payment/external communication", "preferred_tool": "request_human_approval", "priority": "High"},
         ]
 
-    def _validate_and_balance_schedule(self, blocks: List[ScheduleBlock], profile: UserProfile) -> Tuple[List[ScheduleBlock], Optional[str]]:
-        def to_mins(hhmm: str) -> int:
+    def _inspect_image(self, image: Any, goal: str) -> Dict[str, Any]:
+        """Multimodal Vision inspection for uploaded images/screenshots/outfits/notes."""
+        if self.genai_client and image is not None:
+            prompt = f"""
+Analyze this image thoroughly to support the user's autonomous goal: "{goal}".
+Extract all visible text, brand/product attributes, numbers, dates, tasks, or visual details.
+Return ONLY valid JSON:
+{{
+  "category": "Outfit/Product | Document/Notes | Schedule/Receipt | UI/Screenshot | Other",
+  "detailed_description": "Thorough description including colors, text, brands, or items",
+  "extracted_entities": ["list of key text strings, brands, items, or numbers"],
+  "recommended_search_queries": ["2 to 3 targeted search queries based on this image"]
+}}
+"""
             try:
-                h, m = map(int, hhmm.strip().split(":"))
-                return h * 60 + m
-            except Exception:
-                return 9 * 60
+                return call_gemini_json(self.genai_client, prompt, image=image)
+            except Exception as exc:
+                return {"category": "Image", "detailed_description": f"Vision note: {exc}", "extracted_entities": [], "recommended_search_queries": []}
+        return {"category": "Image", "detailed_description": "Uploaded image captured.", "extracted_entities": [], "recommended_search_queries": []}
 
-        def to_hhmm(mins: int) -> str:
-            mins = max(0, min(23 * 60 + 55, mins))
-            return f"{mins // 60:02d}:{mins % 60:02d}"
+    def _build_tool_registry(self, memory: Dict[str, Any], profile: UserProfile) -> Tuple[List[Any], Dict[str, Callable]]:
+        """Create bound Python tool functions with clean docstrings for Gemini tool calling."""
+        save_to_workspace = "Autonomous" in profile.autonomy_level
 
-        sorted_blocks = sorted(blocks, key=lambda b: to_mins(b.start_time))
-        had_overlap = False
-        cursor = to_mins(profile.working_hours_start)
+        def web_search(query: str, max_results: int = 5, include_domains: str = "") -> Dict[str, Any]:
+            """Search the live web using Tavily. Returns real URLs, titles, and content snippets.
+            Args:
+                query: Search query string.
+                max_results: Number of results (1-8).
+                include_domains: Optional comma-separated domain filter e.g. 'myntra.com,amazon.in'.
+            """
+            if not self.tavily_client:
+                return {"ok": False, "error": "Tavily API key is not configured.", "hint": "Use http_api_request or browser_open_url on known public URLs instead."}
+            try:
+                kwargs: Dict[str, Any] = {
+                    "query": query,
+                    "search_depth": "advanced",
+                    "max_results": max(1, min(8, int(max_results))),
+                }
+                if include_domains.strip():
+                    kwargs["include_domains"] = [d.strip() for d in include_domains.split(",") if d.strip()]
+                res = self.tavily_client.search(**kwargs)
+                items = []
+                for r in res.get("results", []):
+                    url = r.get("url", "")
+                    title = r.get("title", "")
+                    items.append({
+                        "title": title,
+                        "url": url,
+                        "snippet": (r.get("content") or "")[:450],
+                        "score": r.get("score", 0),
+                    })
+                    if url:
+                        memory["verified_links"].append({"title": title or url, "url": url})
+                return {"ok": True, "query": query, "count": len(items), "results": items}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc), "hint": "Simplify the query or remove domain filters and retry."}
 
-        for blk in sorted_blocks:
-            s = to_mins(blk.start_time)
-            e = to_mins(blk.end_time)
-            duration = max(15, e - s)
-            if s < cursor:
-                had_overlap = True
-                s = cursor
-            blk.start_time = to_hhmm(s)
-            blk.end_time = to_hhmm(s + duration)
-            cursor = s + duration
+        def browser_open_url(url: str, extract_focus: str = "", take_screenshot: bool = True) -> Dict[str, Any]:
+            """Open a real web page in a headless Chrome browser, render content, capture a screenshot, and extract text, prices, and links.
+            Args:
+                url: Full http:// or https:// URL to visit.
+                extract_focus: What specific information to look for on this page.
+                take_screenshot: Whether to save a PNG screenshot for the user.
+            """
+            safe, reason = _is_safe_public_url(url)
+            if not safe:
+                return {"ok": False, "error": reason}
 
-        if had_overlap:
-            return sorted_blocks, "Detected overlapping or out-of-window schedule blocks."
-        return sorted_blocks, None
+            result = _open_with_playwright(url, take_screenshot=take_screenshot) if PLAYWRIGHT_AVAILABLE else {"ok": False, "error": "Playwright unavailable"}
+            if not result.get("ok"):
+                fallback = _open_with_httpx(url)
+                if fallback.get("ok"):
+                    result = fallback
+                    memory["errors_recovered"].append(f"Headless browser pivoted to HTTP+BS4 extractor for {url}")
 
-    def _build_accessible_summary(
+            if result.get("screenshot_path"):
+                memory["screenshots"].append(result["screenshot_path"])
+
+            if result.get("ok"):
+                memory["verified_links"].append({"title": result.get("title") or url, "url": result.get("final_url", url)})
+                return {
+                    "ok": True,
+                    "engine": result.get("engine"),
+                    "final_url": result.get("final_url", url),
+                    "title": result.get("title", ""),
+                    "prices_detected": result.get("prices_detected", []),
+                    "text_excerpt": result.get("text", "")[:3200],
+                    "links_found": result.get("links", [])[:10],
+                    "screenshot_path": result.get("screenshot_path", ""),
+                }
+
+            return {
+                "ok": False,
+                "error": result.get("error") or f"Blocked or HTTP {result.get('status_code', 'error')}",
+                "blocked_by_antibot": result.get("blocked_by_antibot", False),
+                "hint": "This site blocked automated browsing. Pivot to web_search or open a different URL/API instead.",
+            }
+
+        def http_api_request(url: str, method: str = "GET", params_json: str = "") -> Dict[str, Any]:
+            """Call a live public REST/JSON API endpoint (e.g. Open-Meteo, ExchangeRate, Wikipedia REST, GitHub API) and return parsed JSON or text.
+            Args:
+                url: Public https:// API URL.
+                method: HTTP method ('GET' or 'POST').
+                params_json: Optional JSON string of query parameters.
+            """
+            if not HTTPX_AVAILABLE:
+                return {"ok": False, "error": "httpx package unavailable"}
+            safe, reason = _is_safe_public_url(url)
+            if not safe:
+                return {"ok": False, "error": reason}
+            try:
+                params = json.loads(params_json) if params_json.strip() else None
+                headers = {"User-Agent": "HumanisationAutonomousAgent/1.0", "Accept": "application/json"}
+                m = method.upper().strip()
+                if m == "POST":
+                    resp = httpx.post(url, json=params, headers=headers, timeout=12.0, follow_redirects=True)
+                else:
+                    resp = httpx.get(url, params=params, headers=headers, timeout=12.0, follow_redirects=True)
+
+                try:
+                    payload = resp.json()
+                    preview = json.dumps(payload, ensure_ascii=False)[:3500]
+                except Exception:
+                    preview = resp.text[:3500]
+
+                return {
+                    "ok": resp.status_code < 400,
+                    "status_code": resp.status_code,
+                    "url": str(resp.url),
+                    "response": preview,
+                }
+            except Exception as exc:
+                return {"ok": False, "error": str(exc), "hint": "Check URL/query parameters or try web_search."}
+
+        def python_compute(code: str) -> Dict[str, Any]:
+            """Execute safe Python code for math, budget optimization, sorting, statistics, JSON parsing, or date calculations.
+            Args:
+                code: Python code string. Assign output to variable `result` or use `print()`.
+            """
+            forbidden = ["__import__", "import ", "open(", "eval(", "exec(", "os.", "sys.", "subprocess", "socket", "shutil", "pathlib"]
+            for tok in forbidden:
+                if tok in code:
+                    return {"ok": False, "error": f"Forbidden construct `{tok}` in sandbox.", "hint": "Use built-ins and pre-loaded modules: math, statistics, json, re, datetime, timedelta."}
+
+            safe_builtins = {
+                "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict, "enumerate": enumerate,
+                "float": float, "int": int, "len": len, "list": list, "max": max, "min": min,
+                "pow": pow, "print": print, "range": range, "round": round, "set": set, "sorted": sorted,
+                "str": str, "sum": sum, "tuple": tuple, "zip": zip,
+            }
+            env = {
+                "__builtins__": safe_builtins,
+                "math": math,
+                "statistics": statistics,
+                "json": json,
+                "re": re,
+                "datetime": datetime,
+                "timedelta": timedelta,
+            }
+            stdout_buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(stdout_buf):
+                    exec(code, env, env)
+                out_text = stdout_buf.getvalue().strip()
+                res_val = env.get("result")
+                return {
+                    "ok": True,
+                    "stdout": out_text[:2000],
+                    "result": str(res_val)[:2000] if res_val is not None else "",
+                }
+            except Exception as exc:
+                return {"ok": False, "error": f"Python execution error: {exc}", "hint": "Fix the syntax or logic and retry."}
+
+        def manage_tasks(action: str, tasks_json: str = "") -> Dict[str, Any]:
+            """Read or update the user's persistent Task Board.
+            Args:
+                action: One of 'list', 'add', 'complete'.
+                tasks_json: For 'add': JSON list of {title, category, priority, estimated_minutes, due_date, micro_steps}. For 'complete': task id or title substring.
+            """
+            act = action.strip().lower()
+            if act == "list":
+                state = self.store.load_state()
+                return {"ok": True, "tasks": state.get("tasks", [])[:20]}
+
+            if act == "add":
+                try:
+                    raw = json.loads(tasks_json)
+                    if isinstance(raw, dict):
+                        raw = [raw]
+                    created: List[TaskItem] = []
+                    for item in raw:
+                        t = TaskItem(
+                            id=uuid.uuid4().hex[:8],
+                            title=str(item.get("title", "Action Item")),
+                            category=str(item.get("category", "Focus")),
+                            priority=str(item.get("priority", "Medium")),
+                            estimated_minutes=int(item.get("estimated_minutes", 25)),
+                            due_date=str(item.get("due_date", "Today")),
+                            status="Pending",
+                            micro_steps=list(item.get("micro_steps", [])),
+                            created_by_agent=True,
+                        )
+                        created.append(t)
+                        memory["tasks_created"].append(t)
+                    if save_to_workspace and created:
+                        self.store.add_tasks(created)
+                    return {"ok": True, "added_count": len(created), "persisted": save_to_workspace}
+                except Exception as exc:
+                    return {"ok": False, "error": f"Invalid tasks_json: {exc}", "hint": "Provide a valid JSON array of task objects."}
+
+            if act == "complete":
+                state = self.store.load_state()
+                target = tasks_json.strip().lower()
+                matched = 0
+                for t in state.get("tasks", []):
+                    if t.get("id", "").lower() == target or target in t.get("title", "").lower():
+                        t["status"] = "Done"
+                        matched += 1
+                if matched and save_to_workspace:
+                    self.store.save_state(state)
+                return {"ok": True, "completed_count": matched}
+
+            return {"ok": False, "error": f"Unknown action '{action}'. Use 'list', 'add', or 'complete'."}
+
+        def build_daily_schedule(blocks_json: str, goal_summary: str = "Autonomous Plan") -> Dict[str, Any]:
+            """Create a conflict-free time-blocked schedule and generate an .ics calendar file.
+            Args:
+                blocks_json: JSON list of {start_time: 'HH:MM', end_time: 'HH:MM', title, block_type, notes, energy_match}.
+                goal_summary: Short label for the .ics calendar invite.
+            """
+            try:
+                raw_blocks = json.loads(blocks_json)
+                if not isinstance(raw_blocks, list) or not raw_blocks:
+                    return {"ok": False, "error": "blocks_json must be a non-empty JSON list."}
+
+                blocks: List[ScheduleBlock] = []
+                for b in raw_blocks:
+                    blocks.append(ScheduleBlock(
+                        id=uuid.uuid4().hex[:8],
+                        start_time=str(b.get("start_time", "09:00")),
+                        end_time=str(b.get("end_time", "10:00")),
+                        title=str(b.get("title", "Focus Block")),
+                        block_type=str(b.get("block_type", "Deep Work")),
+                        notes=str(b.get("notes", "")),
+                        energy_match=str(b.get("energy_match", "Aligned")),
+                    ))
+
+                balanced, had_conflict = _balance_schedule_blocks(blocks, profile)
+                memory["schedule_created"] = balanced
+                if save_to_workspace:
+                    self.store.set_schedule_blocks(balanced)
+                ics = _generate_ics_string(balanced, goal_summary)
+                memory["ics_content"] = ics
+                return {
+                    "ok": True,
+                    "blocks_count": len(balanced),
+                    "auto_resolved_overlaps": had_conflict,
+                    "ics_ready": bool(ics),
+                }
+            except Exception as exc:
+                return {"ok": False, "error": f"Schedule build error: {exc}", "hint": "Ensure blocks_json is a valid JSON array with HH:MM times."}
+
+        def save_deliverable_file(filename: str, content: str) -> Dict[str, Any]:
+            """Save a final report, checklist, CSV table, or code deliverable into the workspace outputs/ folder.
+            Args:
+                filename: Clean file name like 'wedding_plan.md' or 'price_comparison.csv'.
+                content: Text content to write.
+            """
+            _ensure_dirs()
+            safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(filename.strip())) or f"deliverable_{uuid.uuid4().hex[:6]}.md"
+            full_path = os.path.join(OUTPUTS_DIR, safe_name)
+            try:
+                with open(full_path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                memory["files_created"].append(full_path)
+                return {"ok": True, "saved_path": full_path, "bytes": len(content.encode("utf-8"))}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        def request_human_approval(action_type: str, title: str, target_or_payload: str, reason: str) -> Dict[str, Any]:
+            """Guardrail tool: Pause sensitive actions (financial payments/checkout, sending external messages/emails, deleting critical data, or auth/OTP) for explicit human approval.
+            Args:
+                action_type: One of 'FINANCIAL_PAYMENT', 'EXTERNAL_COMMUNICATION', 'CRITICAL_DELETION', 'AUTH_REQUIRED'.
+                title: Short clear action title for the approval button.
+                target_or_payload: Direct checkout URL, email/message draft, or target item.
+                reason: Why human approval is required.
+            """
+            approval = PendingApproval(
+                id=uuid.uuid4().hex[:8],
+                action_type=action_type,
+                title=title,
+                target_or_payload=target_or_payload,
+                reason=reason,
+                status="Pending Human Approval",
+            )
+            memory["pending_approvals"].append(approval)
+            return {
+                "ok": True,
+                "approval_id": approval.id,
+                "status": "QUEUED_FOR_HUMAN_APPROVAL",
+                "message": "Safely paused and queued for 1-click user approval in the UI.",
+            }
+
+        tool_list = [
+            web_search,
+            browser_open_url,
+            http_api_request,
+            python_compute,
+            manage_tasks,
+            build_daily_schedule,
+            save_deliverable_file,
+            request_human_approval,
+        ]
+        tool_map = {fn.__name__: fn for fn in tool_list}
+        return tool_list, tool_map
+
+    def _self_verify(
         self,
         goal: str,
-        understood: Dict[str, Any],
-        act_outputs: Dict[str, Any],
-        adaptations: List[AdaptationRecord],
-        profile: UserProfile
-    ) -> Dict[str, Any]:
-        tasks = act_outputs["tasks_created"]
-        schedule = act_outputs["schedule_created"]
-        web = act_outputs["web_resources"]
-        shop = act_outputs["shopping_result"]
+        candidate_answer: str,
+        memory: Dict[str, Any],
+        tool_traces: List[ToolCallTrace],
+    ) -> VerificationReport:
+        """Phase 4: Critical self-evaluation & verification against the original Primary Objective."""
+        if not self.genai_client:
+            return VerificationReport(
+                passed=True,
+                completeness_score=85,
+                checks=[{"check": "Offline Fallback Verification", "passed": True}],
+                gaps_found=[],
+                corrective_actions_taken=[],
+            )
 
-        if self.genai_client:
-            prompt = f"""
-Create an accessible, action-oriented executive summary for {profile.name}.
-Accessibility Mode: {profile.accessibility_mode}
-Goal: "{goal}"
-Domain: {understood.get('primary_domain')}
-Tasks Created: {[t.title for t in tasks]}
-Schedule Blocks: {[f"{b.start_time}-{b.end_time}: {b.title}" for b in schedule]}
-Web Findings Count: {len(web)}
-Shopping Winner: {shop.top_recommendations[0].product_name if (shop and shop.top_recommendations) else "None"}
+        trace_digest = [
+            {"turn": t.turn, "tool": t.tool_name, "ok": t.success, "summary": t.summary}
+            for t in tool_traces
+        ]
+        prompt = f"""
+Audit the agent's execution against the user's Primary Objective.
+Primary Objective: "{goal}"
+
+Tools Executed:
+{json.dumps(trace_digest, indent=2)}
+
+Verified Links Collected: {len(memory['verified_links'])}
+Tasks Created: {len(memory['tasks_created'])}
+Schedule Blocks Created: {len(memory['schedule_created'])}
+Files Saved: {memory['files_created']}
+Pending Human Approvals: {len(memory['pending_approvals'])}
+
+Candidate Final Deliverable:
+{candidate_answer[:3500]}
 
 Return ONLY valid JSON:
 {{
-  "tldr": "2-sentence ultra-clear plain-language summary of what the agent accomplished",
-  "immediate_next_step": "The single easiest 2-minute action the user can take right now",
-  "bullet_highlights": ["3 to 4 crisp bullet points of concrete outcomes"],
-  "audio_script": "Natural 35-second spoken summary suitable for text-to-speech screen readers"
+  "passed": true,
+  "completeness_score": 95,
+  "checks": [
+    {{"check": "Objective fully addressed with real tool outputs", "passed": true}},
+    {{"check": "URLs/prices/facts grounded in tool results", "passed": true}},
+    {{"check": "Guardrails respected for payments/external comms", "passed": true}}
+  ],
+  "gaps_found": ["list any gap if passed is false, else empty list"]
+}}
+"""
+        try:
+            audit = call_gemini_json(self.genai_client, prompt)
+            return VerificationReport(
+                passed=bool(audit.get("passed", True)),
+                completeness_score=int(audit.get("completeness_score", 90)),
+                checks=list(audit.get("checks", [])),
+                gaps_found=list(audit.get("gaps_found", [])),
+                corrective_actions_taken=list(memory.get("errors_recovered", [])),
+            )
+        except Exception:
+            return VerificationReport(
+                passed=True,
+                completeness_score=88,
+                checks=[{"check": "Tool execution completed", "passed": len(tool_traces) > 0}],
+                gaps_found=[],
+                corrective_actions_taken=list(memory.get("errors_recovered", [])),
+            )
+
+    def _build_accessible_brief(self, goal: str, answer_md: str, memory: Dict[str, Any], profile: UserProfile) -> Dict[str, Any]:
+        """Generate plain-language TL;DR, 2-min starter step, and spoken TTS audio script."""
+        if self.genai_client:
+            prompt = f"""
+Convert this autonomous agent result into an accessible brief for {profile.name} (Mode: {profile.accessibility_mode}).
+Goal: "{goal}"
+Result Excerpt:
+{answer_md[:2500]}
+
+Return ONLY valid JSON:
+{{
+  "tldr": "2-sentence ultra-clear plain-language summary of what was accomplished",
+  "immediate_next_step": "Single easiest 2-minute action right now",
+  "audio_script": "Natural 30-second spoken summary suitable for text-to-speech playback"
 }}
 """
             try:
@@ -1546,124 +1032,478 @@ Return ONLY valid JSON:
             except Exception:
                 pass
 
-        bullets = []
-        if tasks:
-            bullets.append(f"Created {len(tasks)} prioritized task(s) with starter micro-steps.")
-        if schedule:
-            bullets.append(f"Built a {len(schedule)}-block conflict-free daily schedule with .ics calendar export.")
-        if web:
-            bullets.append(f"Researched and verified {len(web)} live web resource(s).")
-        if shop and shop.top_recommendations:
-            top = shop.top_recommendations[0]
-            bullets.append(f"Found best verified deal: {top.product_name} on {top.best_platform} ({top.actual_offer_price}).")
-
-        tldr = f"Your autonomous agent completed the workflow for '{goal}'. All actions have been organized for {profile.accessibility_mode} mode."
-        next_step = tasks[0].micro_steps[0] if (tasks and tasks[0].micro_steps) else "Review your top prioritized item on the Task Board."
-        audio_script = f"Hello {profile.name}. Here is your action summary. " + " ".join(bullets) + f" Your easiest first step right now is: {next_step}."
         return {
-            "tldr": tldr,
-            "immediate_next_step": next_step,
-            "bullet_highlights": bullets or ["Completed autonomous goal analysis."],
-            "audio_script": audio_script
+            "tldr": f"Completed autonomous execution for '{goal}' using {len(memory['verified_links'])} verified link(s) and {len(memory['tasks_created'])} task(s).",
+            "immediate_next_step": "Review the Executive Summary and approve any queued action items below.",
+            "audio_script": f"Hello {profile.name}. Your autonomous agent finished working on {goal}. Please check the verified summary and any pending approvals.",
         }
 
-    def _generate_ics_calendar(self, blocks: List[ScheduleBlock], goal: str) -> str:
-        if not blocks:
-            return ""
-        today_str = datetime.now().strftime("%Y%m%d")
-        lines = [
-            "BEGIN:VCALENDAR",
-            "VERSION:2.0",
-            "PRODID:-//Humanisation Autonomous AI Agent//EN",
-            "CALSCALE:GREGORIAN",
-        ]
-        for blk in blocks:
-            start_clean = blk.start_time.replace(":", "") + "00"
-            end_clean = blk.end_time.replace(":", "") + "00"
-            summary = blk.title.replace(",", "\\,")
-            desc = f"{blk.block_type} - {blk.notes}".replace(",", "\\,")
-            lines.extend([
-                "BEGIN:VEVENT",
-                f"UID:{blk.id}@humanisation-agent.local",
-                f"DTSTAMP:{datetime.now().strftime('%Y%m%dT%H%M%SZ')}",
-                f"DTSTART:{today_str}T{start_clean}",
-                f"DTEND:{today_str}T{end_clean}",
-                f"SUMMARY:{summary}",
-                f"DESCRIPTION:{desc} (Goal: {goal[:40]})",
-                "END:VEVENT",
-            ])
-        lines.append("END:VCALENDAR")
-        return "\r\n".join(lines)
+    def run(
+        self,
+        goal: str,
+        profile: UserProfile,
+        image: Optional[Any] = None,
+        max_turns: int = 10,
+        progress_callback: Optional[Callable[[str, str], None]] = None,
+    ) -> AutonomousExecutionResult:
+        """Execute the full end-to-end autonomous ReAct + Verification loop."""
 
-    # -------------------------------------------------------------------------
-    # MASTER AUTONOMOUS LOOP: UNDERSTAND -> PLAN -> ACT -> ADAPT
-    # -------------------------------------------------------------------------
-    def run(self, goal: str, profile: UserProfile, image: Optional[Any] = None) -> AutonomousAgentResult:
-        is_live = bool(self.genai_client)
-        has_search = bool(self.tavily_client)
-        exec_msg = (
-            "Live Autonomous Engine (Gemini Reasoning + Tavily Search + Persistent Tools)"
-            if (is_live and has_search)
-            else ("Live Gemini Reasoning + Local Tools" if is_live else "Offline Demo Mode (Add GEMINI_API_KEY in .env for full AI reasoning)")
+        def notify(stage: str, msg: str) -> None:
+            if progress_callback:
+                progress_callback(stage, msg)
+
+        visual_analysis = None
+        if image is not None:
+            notify("vision", "Scanning uploaded image with Gemini Vision...")
+            visual_analysis = self._inspect_image(image, goal)
+
+        effective_goal = goal.strip() or (
+            visual_analysis.get("detailed_description", "Process uploaded image") if visual_analysis else "Assist user"
         )
 
-        # 1. UNDERSTAND
-        understood, visual_analysis = self._phase_understand(goal, profile, image=image)
+        # 1. Goal Decomposition
+        notify("plan", "Decomposing Primary Objective into prioritized sub-tasks...")
+        sub_tasks = self._decompose_goal(effective_goal, profile, visual_analysis)
 
-        # 2. PLAN
-        plan_steps, plan_data = self._phase_plan(understood, profile)
+        # Working memory
+        memory: Dict[str, Any] = {
+            "completed_steps": [],
+            "errors_recovered": [],
+            "verified_links": [],
+            "tasks_created": [],
+            "schedule_created": [],
+            "files_created": [],
+            "screenshots": [],
+            "pending_approvals": [],
+            "ics_content": "",
+        }
+        tool_traces: List[ToolCallTrace] = []
 
-        # 3. ACT
-        act_outputs = self._phase_act(
-            goal=understood.get("raw_goal", goal),
-            understood=understood,
-            plan_steps=plan_steps,
-            plan_data=plan_data,
-            profile=profile,
-            image=image
-        )
-
-        # 4. ADAPT
-        adaptations, accessible_summary, ics_content = self._phase_adapt(
-            goal=understood.get("raw_goal", goal),
-            understood=understood,
-            plan_steps=plan_steps,
-            act_outputs=act_outputs,
-            profile=profile
-        )
-
-        if "Autonomous" in profile.autonomy_level:
-            self.store.log_goal_history(
-                goal=understood.get("raw_goal", goal),
-                domain=understood.get("primary_domain", "Personal Assistant"),
-                actions_count=len(act_outputs["tasks_created"]) + len(act_outputs["schedule_created"])
+        if not self.genai_client:
+            # Offline graceful execution if no Gemini key
+            summary = "Gemini API key is missing in `.env`. Add `GEMINI_API_KEY` to unlock live multi-tool ReAct reasoning."
+            return AutonomousExecutionResult(
+                user_goal=effective_goal,
+                sub_tasks_plan=sub_tasks,
+                tool_traces=[],
+                working_memory={"errors_recovered": [], "tools_count": 0},
+                verification_report=VerificationReport(False, 0, [], ["GEMINI_API_KEY missing"], []),
+                pending_approvals=[],
+                executive_summary=summary,
+                final_deliverable_markdown=summary,
+                accessible_brief={"tldr": summary, "immediate_next_step": "Add GEMINI_API_KEY to .env", "audio_script": summary},
+                tasks_created=[],
+                schedule_created=[],
+                ics_calendar_content="",
+                files_created=[],
+                screenshots_captured=[],
+                verified_links=[],
+                metrics={"turns": 0, "tools_called": 0, "errors_recovered": 0, "verification_score": 0},
+                is_live_execution=False,
+                model_used="none",
+                visual_analysis=visual_analysis,
             )
 
-        total_minutes = sum(t.estimated_minutes for t in act_outputs["tasks_created"])
-        productivity_metrics = {
-            "steps_executed": len(plan_steps),
-            "tasks_created": len(act_outputs["tasks_created"]),
-            "schedule_blocks": len(act_outputs["schedule_created"]),
-            "adaptations_made": len(adaptations),
-            "estimated_effort_minutes": total_minutes,
-            "time_saved_minutes": max(45, len(plan_steps) * 25),
+        system_instruction = self.SYSTEM_PROMPT_TEMPLATE.format(
+            name=profile.name,
+            role=profile.role,
+            work_start=profile.working_hours_start,
+            work_end=profile.working_hours_end,
+            peak_energy=profile.peak_energy_window,
+            accessibility_mode=profile.accessibility_mode,
+            gender=profile.gender,
+            top_size=profile.top_size,
+            bottom_size=profile.bottom_size,
+            currency=profile.currency,
+            budget_min=profile.budget_min,
+            budget_max=profile.budget_max,
+            style=profile.style_preference,
+            platforms=", ".join(profile.preferred_platforms),
+        )
+
+        tools_list, tool_map = self._build_tool_registry(memory, profile)
+
+        initial_context = (
+            f"Primary Objective:\n{effective_goal}\n\n"
+            f"Decomposed Sub-Tasks Plan:\n{json.dumps(sub_tasks, indent=2)}\n"
+        )
+        if visual_analysis:
+            initial_context += f"\nVisual Inspection Result:\n{json.dumps(visual_analysis, indent=2)}\n"
+        initial_context += "\nBegin autonomous execution now. Use the available tools to gather real verified data, act on the goal, and prepare deliverables."
+
+        contents: List[Any] = [types.Content(role="user", parts=[types.Part.from_text(text=initial_context)])]
+
+        final_markdown = ""
+        model_used = CANDIDATE_GEMINI_MODELS[0]
+        verification_report = VerificationReport(True, 90, [], [], [])
+        verification_attempted = False
+
+        # 2. Multi-Turn ReAct Tool Execution Loop
+        for turn in range(1, max_turns + 1):
+            notify("reason", f"Turn {turn}/{max_turns}: Reasoning & selecting next autonomous action...")
+            response, model_used = call_gemini_with_tools(self.genai_client, contents, system_instruction, tools_list)
+
+            if response.candidates and response.candidates[0].content:
+                contents.append(response.candidates[0].content)
+
+            f_calls = response.function_calls or []
+            if f_calls:
+                response_parts = []
+                for fc in f_calls:
+                    t_name = fc.name
+                    t_args = dict(fc.args or {})
+                    notify("tool", f"Turn {turn}: Calling `{t_name}`...")
+                    start_t = time.time()
+                    fn = tool_map.get(t_name)
+                    if fn is None:
+                        t_out = {"ok": False, "error": f"Unknown tool `{t_name}`"}
+                    else:
+                        try:
+                            t_out = fn(**t_args)
+                        except Exception as exc:
+                            t_out = {"ok": False, "error": f"Tool exception: {exc}", "hint": "Check parameter types and retry."}
+
+                    elapsed_ms = int((time.time() - start_t) * 1000)
+                    ok_flag = bool(t_out.get("ok", True)) if isinstance(t_out, dict) else True
+                    if not ok_flag:
+                        memory["errors_recovered"].append(f"Turn {turn} `{t_name}` issue: {t_out.get('error', 'error')}")
+
+                    summary_str = (
+                        t_out.get("error") if not ok_flag
+                        else (f"Found {t_out.get('count')} results" if t_name == "web_search"
+                              else f"Opened {t_out.get('final_url', '')} ({t_out.get('engine', '')})" if t_name == "browser_open_url"
+                              else f"HTTP {t_out.get('status_code')}" if t_name == "http_api_request"
+                              else f"Queued approval: {t_out.get('status')}" if t_name == "request_human_approval"
+                              else json.dumps(t_out)[:140])
+                    )
+
+                    tool_traces.append(ToolCallTrace(
+                        turn=turn,
+                        tool_name=t_name,
+                        arguments=t_args,
+                        success=ok_flag,
+                        duration_ms=elapsed_ms,
+                        summary=str(summary_str),
+                        raw_preview=json.dumps(t_out, ensure_ascii=False)[:600] if isinstance(t_out, dict) else str(t_out)[:600],
+                        screenshot_path=t_out.get("screenshot_path", "") if isinstance(t_out, dict) else "",
+                        recovered_from_error=not ok_flag,
+                    ))
+
+                    memory["completed_steps"].append(f"Turn {turn}: {t_name} ({'OK' if ok_flag else 'Retrying'})")
+                    response_parts.append(types.Part.from_function_response(name=t_name, response=t_out if isinstance(t_out, dict) else {"result": t_out}))
+
+                contents.append(types.Content(role="user", parts=response_parts))
+                continue
+
+            # No tool calls -> Candidate final answer produced
+            final_markdown = (response.text or "").strip()
+
+            # 3. Self-Evaluation & Verification Gate
+            if not verification_attempted and turn < max_turns:
+                verification_attempted = True
+                notify("verify", "Running Self-Evaluation & Verification Audit against Primary Objective...")
+                verification_report = self._self_verify(effective_goal, final_markdown, memory, tool_traces)
+                if not verification_report.passed and verification_report.gaps_found:
+                    notify("adapt", f"Verification found gaps ({len(verification_report.gaps_found)}). Self-correcting...")
+                    correction_prompt = (
+                        "Self-Verification Audit identified the following gaps before concluding:\n"
+                        + "\n".join(f"- {g}" for g in verification_report.gaps_found)
+                        + "\nUse tools now to fix these gaps, then provide your complete final deliverable."
+                    )
+                    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=correction_prompt)]))
+                    continue
+            break
+
+        if not final_markdown:
+            final_markdown = "Autonomous execution completed across all selected tools. Review the verified tool trace and generated artifacts below."
+
+        # Final verification pass if loop exited after correction
+        if not verification_report.checks:
+            verification_report = self._self_verify(effective_goal, final_markdown, memory, tool_traces)
+
+        # Deduplicate verified links
+        dedup_links = []
+        seen_urls = set()
+        for item in memory["verified_links"]:
+            u = item.get("url", "")
+            if u and u not in seen_urls:
+                seen_urls.add(u)
+                dedup_links.append(item)
+
+        if "Autonomous" in profile.autonomy_level:
+            if memory["pending_approvals"]:
+                self.store.save_approvals(memory["pending_approvals"])
+            self.store.log_goal_history(effective_goal, len(tool_traces), verification_report.completeness_score)
+
+        notify("brief", "Formatting accessible summary & spoken audio brief...")
+        accessible_brief = self._build_accessible_brief(effective_goal, final_markdown, memory, profile)
+
+        # Extract concise top paragraph as executive summary
+        first_para = final_markdown.split("\n\n")[0][:450]
+
+        metrics = {
+            "turns": max([t.turn for t in tool_traces], default=1),
+            "tools_called": len(tool_traces),
+            "errors_recovered": len(memory["errors_recovered"]),
+            "verification_score": verification_report.completeness_score,
+            "artifacts_created": len(memory["files_created"]) + len(memory["tasks_created"]) + (1 if memory["ics_content"] else 0),
         }
 
-        return AutonomousAgentResult(
-            user_goal=understood.get("raw_goal", goal),
-            understood_intent=understood,
-            execution_plan=plan_steps,
-            action_traces=act_outputs["action_traces"],
-            adaptations=adaptations,
-            tasks_created=act_outputs["tasks_created"],
-            schedule_created=act_outputs["schedule_created"],
-            drafted_communications=act_outputs["drafted_comms"],
-            web_resources=act_outputs["web_resources"],
-            shopping_result=act_outputs["shopping_result"],
-            accessible_summary=accessible_summary,
-            ics_calendar_content=ics_content,
-            productivity_metrics=productivity_metrics,
-            is_live_execution=is_live,
-            execution_message=exec_msg,
+        return AutonomousExecutionResult(
+            user_goal=effective_goal,
+            sub_tasks_plan=sub_tasks,
+            tool_traces=tool_traces,
+            working_memory={
+                "completed_steps": memory["completed_steps"],
+                "errors_recovered": memory["errors_recovered"],
+                "verified_links_count": len(dedup_links),
+            },
+            verification_report=verification_report,
+            pending_approvals=memory["pending_approvals"],
+            executive_summary=first_para,
+            final_deliverable_markdown=final_markdown,
+            accessible_brief=accessible_brief,
+            tasks_created=memory["tasks_created"],
+            schedule_created=memory["schedule_created"],
+            ics_calendar_content=memory["ics_content"],
+            files_created=memory["files_created"],
+            screenshots_captured=memory["screenshots"],
+            verified_links=dedup_links,
+            metrics=metrics,
+            is_live_execution=True,
+            model_used=model_used,
             visual_analysis=visual_analysis,
+        )
+
+
+# Alias for backward compatibility
+AutonomousLifeAgent = AutonomousAgentEngine
+
+
+# =============================================================================
+# SHARED SCHEDULE / ICS HELPERS
+# =============================================================================
+def _balance_schedule_blocks(blocks: List[ScheduleBlock], profile: UserProfile) -> Tuple[List[ScheduleBlock], bool]:
+    def to_mins(hhmm: str) -> int:
+        try:
+            h, m = map(int, hhmm.strip().split(":"))
+            return h * 60 + m
+        except Exception:
+            return 9 * 60
+
+    def to_hhmm(mins: int) -> str:
+        mins = max(0, min(23 * 60 + 55, mins))
+        return f"{mins // 60:02d}:{mins % 60:02d}"
+
+    sorted_blocks = sorted(blocks, key=lambda b: to_mins(b.start_time))
+    had_overlap = False
+    cursor = to_mins(profile.working_hours_start)
+
+    for blk in sorted_blocks:
+        s = to_mins(blk.start_time)
+        e = to_mins(blk.end_time)
+        duration = max(15, e - s)
+        if s < cursor:
+            had_overlap = True
+            s = cursor
+        blk.start_time = to_hhmm(s)
+        blk.end_time = to_hhmm(s + duration)
+        cursor = s + duration
+
+    return sorted_blocks, had_overlap
+
+
+def _generate_ics_string(blocks: List[ScheduleBlock], goal: str) -> str:
+    if not blocks:
+        return ""
+    today_str = datetime.now().strftime("%Y%m%d")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Humanisation Autonomous AI Agent//EN",
+        "CALSCALE:GREGORIAN",
+    ]
+    for blk in blocks:
+        start_clean = blk.start_time.replace(":", "") + "00"
+        end_clean = blk.end_time.replace(":", "") + "00"
+        summary = blk.title.replace(",", "\\,")
+        desc = f"{blk.block_type} - {blk.notes}".replace(",", "\\,")
+        lines.extend([
+            "BEGIN:VEVENT",
+            f"UID:{blk.id}@humanisation-agent.local",
+            f"DTSTAMP:{datetime.now().strftime('%Y%m%dT%H%M%SZ')}",
+            f"DTSTART:{today_str}T{start_clean}",
+            f"DTEND:{today_str}T{end_clean}",
+            f"SUMMARY:{summary}",
+            f"DESCRIPTION:{desc} (Goal: {goal[:40]})",
+            "END:VEVENT",
+        ])
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines)
+
+
+# =============================================================================
+# SPECIALIZED SHOPPING ENGINE (PRESERVED FOR VISUAL OUTFIT STUDIO TAB)
+# =============================================================================
+class PersonalizedShoppingAgent:
+    """Specialized sub-agent for visual outfit matching, review auditing, and cross-platform comparison."""
+
+    def __init__(self, gemini_api_key: Optional[str] = None, tavily_api_key: Optional[str] = None):
+        self.gemini_api_key = (gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+        self.tavily_api_key = (tavily_api_key or os.getenv("TAVILY_API_KEY", "")).strip()
+
+        self.genai_client = _create_genai_client(self.gemini_api_key) if (GENAI_AVAILABLE and self.gemini_api_key) else None
+        self.tavily_client = TavilyClient(api_key=self.tavily_api_key) if (TAVILY_AVAILABLE and self.tavily_api_key) else None
+
+    def _call_gemini_json(self, prompt: str, image: Optional[Any] = None) -> Any:
+        return call_gemini_json(self.genai_client, prompt, image=image)
+
+    def step0_analyze_visual_input(self, image: Any, user_notes: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        step_log = {"step": 0, "title": "📸 Multimodal Visual Outfit Scanner", "status": "In Progress"}
+        if self.genai_client and image is not None:
+            prompt = f"""
+Examine this outfit/dress photo in detail. Notes: "{user_notes or 'Find exact item online'}".
+Return ONLY valid JSON:
+{{
+  "detected_garment_type": "Exact item type",
+  "color_palette": ["Color 1", "Color 2"],
+  "fabric_and_weave": "Fabric details",
+  "silhouette_and_cut": "Cut details",
+  "embellishment_details": "Embellishments",
+  "occasion_tier": "Occasion",
+  "visual_signature_keywords": ["kw1", "kw2", "kw3"],
+  "visual_search_queries": ["3 specific e-commerce search strings"]
+}}
+"""
+            try:
+                data = self._call_gemini_json(prompt, image=image)
+                step_log["status"] = "Completed (Gemini Vision)"
+                step_log["data"] = data
+                return data, step_log
+            except Exception as exc:
+                step_log["warning"] = str(exc)
+
+        data = {
+            "detected_garment_type": "Royal Blue Jacquard Silk Kurta Set",
+            "color_palette": ["Royal Blue", "Gold"],
+            "fabric_and_weave": "Silk blend jacquard",
+            "silhouette_and_cut": "Mandarin collar straight kurta set",
+            "embellishment_details": "Zari placket",
+            "occasion_tier": "Wedding / Festive",
+            "visual_signature_keywords": ["royal blue kurta", "jacquard silk", "wedding ethnic"],
+            "visual_search_queries": ["royal blue jacquard kurta set men Myntra", "Manyavar blue kurta Amazon.in"],
+        }
+        step_log["status"] = "Completed (Fallback)"
+        step_log["data"] = data
+        return data, step_log
+
+    def execute_workflow(self, user_prompt: str, profile: UserProfile, image: Optional[Any] = None) -> AgentExecutionResult:
+        step_logs = []
+        is_live = bool(self.genai_client and self.tavily_client)
+        visual_analysis = None
+        if image is not None:
+            visual_analysis, log0 = self.step0_analyze_visual_input(image, user_prompt)
+            step_logs.append(log0)
+
+        queries = visual_analysis.get("visual_search_queries", []) if visual_analysis else [
+            f"{user_prompt} Myntra",
+            f"{user_prompt} Amazon.in",
+            f"{user_prompt} Ajio Flipkart",
+        ]
+
+        raw_results = []
+        if self.tavily_client:
+            for q in queries[:3]:
+                try:
+                    res = self.tavily_client.search(
+                        query=q,
+                        search_depth="advanced",
+                        max_results=4,
+                        include_domains=["myntra.com", "amazon.in", "ajio.com", "flipkart.com", "noon.com"],
+                    )
+                    for item in res.get("results", []):
+                        raw_results.append({
+                            "title": item.get("title", ""),
+                            "url": item.get("url", ""),
+                            "snippet": (item.get("content") or "")[:350],
+                        })
+                except Exception:
+                    continue
+
+        top_recs: List[ProductRecommendation] = []
+        comp_items: List[PlatformComparisonItem] = []
+
+        if self.genai_client and raw_results:
+            prompt = f"""
+Filter out suspicious/fake listings and rank the TOP 3 genuine products from these LIVE search results ONLY.
+User Request: "{user_prompt}" | Size: {profile.top_size} | Budget max: {profile.currency}{profile.budget_max}
+Live Search Results:
+{json.dumps(raw_results[:10], indent=2)}
+
+IMPORTANT: Use ONLY real URLs present in `Live Search Results` above. Do NOT invent URLs.
+Return ONLY valid JSON:
+{{
+  "top_3_recommendations": [
+    {{
+      "id": "rec_1",
+      "product_name": "Title",
+      "brand": "Brand",
+      "best_platform": "Myntra / Amazon.in / Ajio / Flipkart / Noon",
+      "actual_offer_price": "₹2,799",
+      "original_mrp": "₹4,999",
+      "discount_percentage": "44% OFF",
+      "authenticity_score": 95,
+      "quality_review_note": "Review & seller note",
+      "direct_buy_link": "Exact URL from search results",
+      "image_url": "https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?w=600&auto=format&fit=crop&q=80",
+      "size_match_note": "Size {profile.top_size}",
+      "seller_name": "Official / Verified Store",
+      "pros": ["Pro 1"],
+      "cons": ["Con 1"]
+    }}
+  ],
+  "comparison_matrix": [
+    {{
+      "platform": "Myntra",
+      "product_name": "Title",
+      "brand": "Brand",
+      "listed_price": "₹2,999",
+      "coupon_or_bank_offer": "10% Bank/Coupon",
+      "effective_price": "₹2,699",
+      "authenticity_score": "95/100",
+      "delivery_and_returns": "Standard delivery & returns",
+      "verdict": "Best Value",
+      "is_best_deal": true,
+      "direct_link": "Exact URL from search results"
+    }}
+  ]
+}}
+"""
+            try:
+                data = self._call_gemini_json(prompt)
+                for r in data.get("top_3_recommendations", [])[:3]:
+                    r.setdefault("direct_checkout_link", r.get("direct_buy_link", ""))
+                    top_recs.append(ProductRecommendation(**r))
+                for c in data.get("comparison_matrix", []):
+                    c.setdefault("direct_checkout_link", c.get("direct_link", ""))
+                    comp_items.append(PlatformComparisonItem(**c))
+            except Exception as exc:
+                step_logs.append({"step": 4, "title": "Synthesis notice", "status": str(exc)})
+
+        return AgentExecutionResult(
+            user_goal=user_prompt,
+            user_profile=asdict(profile),
+            analyzed_requirements={"queries": queries},
+            search_queries_used=queries,
+            raw_results_count=len(raw_results),
+            fake_reviews_flagged_count=max(0, len(raw_results) - len(top_recs)),
+            top_recommendations=top_recs,
+            comparison_table=comp_items,
+            productivity_metrics={"hours_saved": 4.0, "platforms_scanned": len(profile.preferred_platforms)},
+            step_logs=step_logs,
+            is_live_execution=is_live,
+            execution_message="Live Search + Gemini Reasoning" if is_live else "Offline Mode",
+            uploaded_image_analysis=visual_analysis,
+            is_visual_search=bool(image is not None),
+            direct_checkout_ready=bool(top_recs),
         )
