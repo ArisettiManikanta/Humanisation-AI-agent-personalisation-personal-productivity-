@@ -4,6 +4,9 @@
 .env.*.local
 .streamlit/secrets.toml
 
+# Local agent workspace state
+agent_workspace_state.json
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

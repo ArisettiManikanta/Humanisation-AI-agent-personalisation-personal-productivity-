@@ -1,12 +1,16 @@
 """
-AI Humanisation & Personalised Shopping & Productivity Agent - Streamlit UI
-==========================================================================
-Autonomous Visual & Conversational Shopping Agent:
-1. Multimodal Visual Outfit Scanner (Upload dress photo -> Finds exact item -> 1-Click Direct Checkout)
-2. User Profile & Preferences Sizing Calibration
-3. Multi-Platform Deep Search across Amazon, Myntra, Ajio, Flipkart, and Noon
-4. Forensic Fake Review & Verified Fabric Authenticity Filter
-5. Cross-Platform Price Arbitrage & Direct Payment Gateway Express Checkout Links
+AI Humanisation: Autonomous Everyday Life, Productivity & Accessibility Agent UI
+===============================================================================
+Streamlit application implementing the closed-loop Autonomous Agent experience:
+    Understand -> Plan -> Act -> Adapt
+
+Features:
+1. Personalised Profile, Energy Peaks, Autonomy Level & Accessibility Modes
+   (including dynamic Low-Vision Large Text, High-Contrast, and Audio TTS via gTTS).
+2. Autonomous Goal Executor across Personal Assistance, Task Management,
+   Daily Planning, Accessibility Support, Personalised Learning & Shopping.
+3. Persistent Live Task Board & Energy-Aware Daily Schedule with .ics export.
+4. Dedicated Visual Outfit Match & 1-Click Direct Checkout Studio.
 """
 
 import os
@@ -20,643 +24,685 @@ from dotenv import load_dotenv
 
 import agent as agent_module
 importlib.reload(agent_module)
-from agent import PersonalizedShoppingAgent, UserProfile
-
-# Load environment
-load_dotenv()
-
-# Page setup
-st.set_page_config(
-    page_title="AI Humanisation & Autonomous Shopping Agent",
-    page_icon="🛍️",
-    layout="wide",
-    initial_sidebar_state="expanded"
+from agent import (
+    AutonomousLifeAgent,
+    PersonalizedShoppingAgent,
+    UserProfile,
+    WorkspaceStore,
 )
 
-# Custom Styling
-st.markdown("""
-<style>
-    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-    
-    html, body, [class*="css"] {
-        font-family: 'Plus Jakarta Sans', sans-serif;
-    }
-    
-    .hero-container {
-        background: linear-gradient(135deg, #0B132B 0%, #1C2541 45%, #3A0CA3 100%);
-        padding: 2.2rem 2.2rem;
-        border-radius: 18px;
-        color: white;
-        margin-bottom: 1.8rem;
-        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.25);
-    }
-    
-    .hero-title {
-        font-size: 2.2rem;
-        font-weight: 800;
-        margin-bottom: 0.4rem;
-        background: linear-gradient(90deg, #FFFFFF, #93C5FD, #E0E7FF);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-    }
-    
-    .hero-subtitle {
-        font-size: 1.05rem;
-        color: #CBD5E1;
-        max-width: 900px;
-        line-height: 1.55;
-        margin-bottom: 0;
-    }
-    
-    .metric-badge {
-        display: inline-block;
-        padding: 0.35rem 0.8rem;
-        border-radius: 9999px;
-        font-size: 0.8rem;
-        font-weight: 700;
-        margin-right: 0.5rem;
-    }
-    
-    .checkout-hero-box {
-        background: linear-gradient(135deg, #064E3B 0%, #065F46 60%, #047857 100%);
-        color: white;
-        padding: 1.8rem 2rem;
-        border-radius: 16px;
-        box-shadow: 0 12px 30px rgba(6, 78, 59, 0.25);
-        margin-bottom: 2rem;
-        border: 1px solid rgba(255, 255, 255, 0.15);
-    }
-    
-    .card-container {
-        border: 1px solid #E2E8F0;
-        border-radius: 14px;
-        padding: 1.4rem;
-        background: #FFFFFF;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        transition: transform 0.2s, box-shadow 0.2s;
-    }
-    
-    .card-container:hover {
-        transform: translateY(-3px);
-        box-shadow: 0 10px 20px rgba(0,0,0,0.08);
-    }
-    
-    .auth-badge {
-        background: #DCFCE7;
-        color: #166534;
-        font-weight: 700;
-        font-size: 0.82rem;
-        padding: 4px 10px;
-        border-radius: 8px;
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-    }
-    
-    .platform-badge {
-        background: #EEF2FF;
-        color: #3730A3;
-        font-weight: 700;
-        font-size: 0.82rem;
-        padding: 4px 10px;
-        border-radius: 8px;
-    }
-    
-    .price-offer {
-        font-size: 1.55rem;
-        font-weight: 800;
-        color: #0F172A;
-    }
-    
-    .price-mrp {
-        text-decoration: line-through;
-        color: #94A3B8;
-        font-size: 0.95rem;
-        margin-left: 0.4rem;
-    }
-    
-    .discount-tag {
-        color: #16A34A;
-        font-weight: 700;
-        font-size: 0.9rem;
-        margin-left: 0.4rem;
-    }
-    
-    .visual-pill {
-        display: inline-block;
-        background: #F1F5F9;
-        color: #334155;
-        font-weight: 600;
-        font-size: 0.82rem;
-        padding: 3px 9px;
-        border-radius: 6px;
-        margin-right: 5px;
-        margin-bottom: 5px;
-        border: 1px solid #CBD5E1;
-    }
-</style>
-""", unsafe_allow_html=True)
+try:
+    from gtts import gTTS
+    GTTS_AVAILABLE = True
+except ImportError:
+    GTTS_AVAILABLE = False
 
-# Initialize Session State
-if "user_profile" not in st.session_state:
-    st.session_state.user_profile = UserProfile(
-        gender="Men",
-        top_size="L (40)",
-        bottom_size="32",
-        preferred_brands=["Manyavar", "Fabindia", "Tasva", "House of Pataudi", "Raymond"],
-        budget_min=1500,
-        budget_max=4000,
-        currency="₹",
-        style_preference="Traditional Festive / Wedding",
-        preferred_platforms=["Myntra", "Amazon.in", "Ajio", "Flipkart", "Noon"]
-    )
+load_dotenv()
 
-if "latest_result" not in st.session_state:
-    st.session_state.latest_result = None
+st.set_page_config(
+    page_title="Humanisation AI — Autonomous Life & Productivity Agent",
+    page_icon="🤖",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-if "uploaded_image_preview" not in st.session_state:
-    st.session_state.uploaded_image_preview = None
 
-# Helper to fetch online sample image for 1-click test
+def generate_audio_bytes(text: str) -> bytes:
+    """Convert plain-language summary into MP3 audio bytes for accessibility support."""
+    if not GTTS_AVAILABLE or not text.strip():
+        return b""
+    buf = io.BytesIO()
+    gTTS(text=text.strip(), lang="en", slow=False).write_to_fp(buf)
+    buf.seek(0)
+    return buf.read()
+
+
 @st.cache_data
 def get_sample_image(url: str) -> Image.Image:
     try:
         resp = requests.get(url, timeout=5)
         return Image.open(io.BytesIO(resp.content))
     except Exception:
-        # Fallback generated swatch image
-        return Image.new("RGB", (300, 300), color=(15, 30, 80))
+        return Image.new("RGB", (300, 300), color=(20, 45, 110))
+
 
 # =============================================================================
-# SIDEBAR: USER PROFILE & PREFERENCES
+# SESSION STATE
+# =============================================================================
+if "user_profile" not in st.session_state:
+    st.session_state.user_profile = UserProfile()
+
+if "autonomous_result" not in st.session_state:
+    st.session_state.autonomous_result = None
+
+if "shopping_result" not in st.session_state:
+    st.session_state.shopping_result = None
+
+if "uploaded_image_preview" not in st.session_state:
+    st.session_state.uploaded_image_preview = None
+
+if "audio_bytes" not in st.session_state:
+    st.session_state.audio_bytes = b""
+
+store = WorkspaceStore()
+
+
+# =============================================================================
+# SIDEBAR: PERSONALISATION, ACCESSIBILITY & AUTONOMY CONTROLS
 # =============================================================================
 with st.sidebar:
-    st.markdown("### 👤 User Persona & Sizing")
-    st.caption("Personal preferences saved here automatically calibrate all AI searches and eliminate manual filtering.")
+    st.markdown("### 🧠 Personalisation & Autonomy")
+    st.caption("Configure your daily rhythm, accessibility needs, and autonomy level once.")
 
-    gender = st.selectbox(
-        "Gender / Wardrobe Category",
-        options=["Men", "Women", "Unisex"],
-        index=0 if st.session_state.user_profile.gender == "Men" else 1
-    )
+    name = st.text_input("Your Name", value=st.session_state.user_profile.name)
+    role = st.text_input("Role / Context", value=st.session_state.user_profile.role)
 
-    col_size1, col_size2 = st.columns(2)
-    with col_size1:
-        top_size = st.selectbox(
-            "Top/Shirt Size",
-            options=["S (38)", "M (40)", "L (42)", "XL (44)", "XXL (46)", "Custom"],
-            index=1
+    col_w1, col_w2 = st.columns(2)
+    with col_w1:
+        work_start = st.selectbox(
+            "Day Starts",
+            options=["07:00", "08:00", "09:00", "10:00"],
+            index=2,
         )
-    with col_size2:
-        bottom_size = st.selectbox(
-            "Bottom Size",
-            options=["28", "30", "32", "34", "36", "38", "40"],
-            index=2
+    with col_w2:
+        work_end = st.selectbox(
+            "Day Ends",
+            options=["17:00", "18:00", "19:00", "20:00", "21:00"],
+            index=1,
         )
 
-    style_pref = st.selectbox(
-        "Style Preference",
+    peak_energy = st.selectbox(
+        "Peak Focus Energy",
         options=[
-            "Traditional Festive / Wedding",
-            "Royal Indo-Western & Bandhgala",
-            "Contemporary Minimalist",
-            "Classic Formal",
-            "Modern Fusion / Casual Ethnic"
+            "Morning (09:00 - 12:30)",
+            "Afternoon (13:30 - 16:30)",
+            "Evening (18:00 - 21:00)",
         ],
-        index=0
+        index=0,
     )
 
-    available_brands = [
-        "Manyavar", "Fabindia", "Tasva", "House of Pataudi",
-        "Raymond", "Peter England", "WLS", "Biba", "Kalki Fashion", "Zara"
-    ]
-    selected_brands = st.multiselect(
-        "Preferred Brands",
-        options=available_brands,
-        default=[b for b in st.session_state.user_profile.preferred_brands if b in available_brands]
+    accessibility_mode = st.selectbox(
+        "♿ Accessibility & Output Mode",
+        options=[
+            "Standard",
+            "ADHD / Micro-Step Focus",
+            "High-Contrast & Plain Language",
+            "Low-Vision Large Text",
+            "Audio-First / Screen-Reader Friendly",
+        ],
+        index=0,
+        help="Dynamically adapts both UI readability and how the AI Agent breaks down actions.",
     )
 
-    st.markdown("#### 💰 Budget Range (₹)")
-    col_b1, col_b2 = st.columns(2)
-    with col_b1:
-        budget_min = st.number_input("Min Price", min_value=500, max_value=20000, value=int(st.session_state.user_profile.budget_min), step=500)
-    with col_b2:
-        budget_max = st.number_input("Max Price", min_value=1000, max_value=50000, value=int(st.session_state.user_profile.budget_max), step=500)
-
-    target_platforms = st.multiselect(
-        "E-Commerce Platforms to Scan",
-        options=["Amazon.in", "Myntra", "Ajio", "Flipkart", "Noon (Dubai/UAE)", "Tata CLiQ"],
-        default=["Amazon.in", "Myntra", "Ajio", "Flipkart", "Noon (Dubai/UAE)"]
+    autonomy_level = st.radio(
+        "⚡ Agent Autonomy Level",
+        options=["Autonomous (Execute & Save)", "Co-Pilot (Plan & Preview)"],
+        index=0,
+        help="Autonomous mode directly creates tasks and schedules on your live workspace board.",
     )
 
-    if st.button("💾 Save Profile Preferences", use_container_width=True, type="primary"):
+    with st.expander("🛍️ Shopping & Styling Preferences", expanded=False):
+        gender = st.selectbox("Wardrobe Category", ["Men", "Women", "Unisex"], index=0)
+        col_sz1, col_sz2 = st.columns(2)
+        with col_sz1:
+            top_size = st.selectbox("Top Size", ["S (38)", "M (40)", "L (42)", "XL (44)", "XXL (46)"], index=2)
+        with col_sz2:
+            bottom_size = st.selectbox("Bottom Size", ["28", "30", "32", "34", "36", "38"], index=2)
+        style_pref = st.selectbox(
+            "Style Preference",
+            ["Traditional Festive / Wedding", "Contemporary Minimalist", "Classic Formal", "Modern Fusion"],
+            index=0,
+        )
+        budget_max = st.number_input("Default Max Budget (₹)", min_value=500, max_value=50000, value=int(st.session_state.user_profile.budget_max), step=500)
+
+    if st.button("💾 Save Personal Profile", use_container_width=True, type="primary"):
         st.session_state.user_profile = UserProfile(
+            name=name.strip() or "Alex",
+            role=role.strip() or "Busy Professional",
+            working_hours_start=work_start,
+            working_hours_end=work_end,
+            peak_energy_window=peak_energy,
+            accessibility_mode=accessibility_mode,
+            autonomy_level=autonomy_level,
             gender=gender,
             top_size=top_size,
             bottom_size=bottom_size,
-            preferred_brands=selected_brands if selected_brands else ["Manyavar", "House of Pataudi"],
-            budget_min=float(budget_min),
             budget_max=float(budget_max),
-            currency="₹",
             style_preference=style_pref,
-            preferred_platforms=target_platforms
         )
-        st.success("Preferences updated successfully!")
+        st.success("Profile & accessibility preferences saved!")
 
     st.divider()
+    with st.expander("🔑 API Connections", expanded=False):
+        env_gemini = os.getenv("GEMINI_API_KEY", "").strip()
+        env_tavily = os.getenv("TAVILY_API_KEY", "").strip()
+        gemini_key_input = st.text_input("Gemini API Key", value=env_gemini, type="password")
+        tavily_key_input = st.text_input("Tavily Search API Key", value=env_tavily, type="password")
+        if gemini_key_input and tavily_key_input:
+            st.success("🟢 Live Gemini + Tavily Connected")
+        elif gemini_key_input:
+            st.info("🟡 Gemini Connected (Offline Search Fallback)")
+        else:
+            st.warning("🔵 Demo Mode (Add keys in .env)")
 
-    # API Keys Configuration
-    st.markdown("### 🔑 API Keys Status")
-    env_gemini = os.getenv("GEMINI_API_KEY", "").strip()
-    env_tavily = os.getenv("TAVILY_API_KEY", "").strip()
-
-    gemini_key_input = st.text_input(
-        "Gemini API Key",
-        value=env_gemini,
-        type="password",
-        placeholder="Enter AI Studio Key",
-        help="Stored in .env or supplied here"
-    )
-    tavily_key_input = st.text_input(
-        "Tavily Search API Key",
-        value=env_tavily,
-        type="password",
-        placeholder="Enter Tavily Search Key",
-        help="Get from tavily.com for deep e-commerce search"
-    )
-
-    if gemini_key_input and tavily_key_input:
-        st.success("🟢 Live Autonomous Agent Ready")
-    elif gemini_key_input or tavily_key_input:
-        st.warning("🟡 Partial API Keys provided")
-    else:
-        st.info("🔵 Interactive Prototype Mode")
 
 # =============================================================================
-# MAIN INTERFACE
+# DYNAMIC ACCESSIBILITY & THEME CSS
 # =============================================================================
+active_profile = st.session_state.user_profile
+active_mode = accessibility_mode  # live preview when user changes dropdown
 
-# Hero Section
-st.markdown("""
-<div class="hero-container">
-    <div class="hero-title">🛍️ Autonomous AI Humanisation & Shopping Agent</div>
-    <p class="hero-subtitle">
-        Give a goal or upload a photo of any outfit/dress. The AI agent executes the entire workflow autonomously: 
-        reverse-engineers visual details, matches your saved size & budget, screens fake reviews across 5 platforms, 
-        and brings you <strong>straight to the checkout page & payment gateway</strong> with pre-applied discounts.
-    </p>
-</div>
-""", unsafe_allow_html=True)
+font_scale_css = "font-size: 1.18rem !important; line-height: 1.7 !important;" if active_mode == "Low-Vision Large Text" else ""
+high_contrast_css = """
+    .stApp { background-color: #090D16 !important; color: #F8FAFC !important; }
+    .phase-card, .artifact-card { background: #111827 !important; color: #F8FAFC !important; border: 2px solid #FACC15 !important; }
+""" if active_mode == "High-Contrast & Plain Language" else ""
 
-# Personal Persona Summary Banner
-profile = st.session_state.user_profile
 st.markdown(f"""
-<div style="background: #F1F5F9; padding: 0.8rem 1.2rem; border-radius: 12px; margin-bottom: 1.5rem; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; border: 1px solid #E2E8F0;">
-    <span style="font-weight: 700; color: #1E293B;">Active Profile:</span>
-    <span class="metric-badge" style="background: #E0E7FF; color: #3730A3;">Top: {profile.top_size}</span>
-    <span class="metric-badge" style="background: #E0E7FF; color: #3730A3;">Bottom: {profile.bottom_size}</span>
-    <span class="metric-badge" style="background: #FEF3C7; color: #92400E;">Budget: {profile.currency}{profile.budget_min:,.0f} - {profile.currency}{profile.budget_max:,.0f}</span>
-    <span class="metric-badge" style="background: #DCFCE7; color: #166534;">Style: {profile.style_preference}</span>
-    <span class="metric-badge" style="background: #F3E8FF; color: #6B21A8;">Brands: {', '.join(profile.preferred_brands[:3])}</span>
+<style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    html, body, [class*="css"] {{
+        font-family: 'Plus Jakarta Sans', sans-serif;
+        {font_scale_css}
+    }}
+    {high_contrast_css}
+
+    .hero-banner {{
+        background: linear-gradient(135deg, #0F172A 0%, #1E1B4B 55%, #312E81 100%);
+        padding: 2rem 2.2rem;
+        border-radius: 18px;
+        color: #FFFFFF;
+        margin-bottom: 1.4rem;
+        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
+    }}
+    .hero-title {{
+        font-size: 2.15rem;
+        font-weight: 800;
+        margin-bottom: 0.4rem;
+        background: linear-gradient(90deg, #FFFFFF, #93C5FD, #DDD6FE);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }}
+    .loop-pill {{
+        display: inline-block;
+        padding: 0.35rem 0.9rem;
+        border-radius: 9999px;
+        font-size: 0.85rem;
+        font-weight: 700;
+        background: rgba(255, 255, 255, 0.14);
+        color: #E0E7FF;
+        margin-right: 0.4rem;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+    }}
+    .phase-card {{
+        border: 1px solid #E2E8F0;
+        border-radius: 14px;
+        padding: 1.2rem;
+        background: #FFFFFF;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.03);
+        margin-bottom: 1rem;
+    }}
+    .accessible-brief {{
+        background: linear-gradient(135deg, #ECFDF5 0%, #F0FDF4 100%);
+        border-left: 6px solid #059669;
+        border-radius: 14px;
+        padding: 1.35rem 1.6rem;
+        margin-bottom: 1.4rem;
+        color: #064E3B;
+    }}
+    .adapt-card {{
+        background: #FFFBEB;
+        border-left: 5px solid #D97706;
+        border-radius: 10px;
+        padding: 0.95rem 1.2rem;
+        margin-bottom: 0.7rem;
+        color: #78350F;
+    }}
+    .checkout-hero-box {{
+        background: linear-gradient(135deg, #064E3B 0%, #065F46 60%, #047857 100%);
+        color: white;
+        padding: 1.5rem 1.8rem;
+        border-radius: 14px;
+        margin-bottom: 1.2rem;
+    }}
+</style>
+""", unsafe_allow_html=True)
+
+# Sync active dropdown selections cleanly
+current_profile = UserProfile(
+    name=name.strip() or active_profile.name,
+    role=role.strip() or active_profile.role,
+    working_hours_start=work_start,
+    working_hours_end=work_end,
+    peak_energy_window=peak_energy,
+    accessibility_mode=accessibility_mode,
+    autonomy_level=autonomy_level,
+    gender=gender,
+    top_size=top_size,
+    bottom_size=bottom_size,
+    budget_max=float(budget_max),
+    style_preference=style_pref,
+)
+
+active_gemini_key = (gemini_key_input or env_gemini).strip()
+active_tavily_key = (tavily_key_input or env_tavily).strip()
+life_agent = AutonomousLifeAgent(gemini_api_key=active_gemini_key, tavily_api_key=active_tavily_key)
+shopping_agent = PersonalizedShoppingAgent(gemini_api_key=active_gemini_key, tavily_api_key=active_tavily_key)
+
+
+# =============================================================================
+# HERO HEADER
+# =============================================================================
+st.markdown(f"""
+<div class="hero-banner">
+    <div class="hero-title">🤖 Autonomous Personal Productivity & Accessibility AI Agent</div>
+    <p style="font-size: 1.02rem; color: #CBD5E1; max-width: 920px; line-height: 1.55; margin-bottom: 1rem;">
+        Not a passive chatbot — an autonomous goal-execution system built around a closed 
+        <strong>Understand → Plan → Act → Adapt</strong> reasoning loop. Give any everyday goal, task, 
+        schedule conflict, or photo, and the agent plans, runs digital tools, creates tasks & calendars, adapts to obstacles, and delivers ready-to-use outcomes.
+    </p>
+    <div>
+        <span class="loop-pill">1. Understand</span>
+        <span class="loop-pill">2. Plan</span>
+        <span class="loop-pill">3. Act (Tools)</span>
+        <span class="loop-pill">4. Adapt</span>
+        <span class="loop-pill">👤 {current_profile.name} • ♿ {current_profile.accessibility_mode}</span>
+    </div>
 </div>
 """, unsafe_allow_html=True)
 
-# EXECUTION TRIGGER CONTAINER
-active_gemini_key = gemini_key_input.strip() if gemini_key_input else env_gemini
-active_tavily_key = tavily_key_input.strip() if tavily_key_input else env_tavily
-agent = PersonalizedShoppingAgent(gemini_api_key=active_gemini_key, tavily_api_key=active_tavily_key)
 
-# TWO INTERACTIVE WORKFLOW MODES
-tab_visual, tab_text = st.tabs([
-    "📸 Visual Outfit Match & 1-Click Checkout (Photo Upload)",
-    "💬 Natural Language Goal & Occasion Search"
+# =============================================================================
+# NAVIGATION TABS
+# =============================================================================
+tab_agent, tab_workspace, tab_shopping = st.tabs([
+    "🤖 Autonomous Goal Agent (Understand → Plan → Act → Adapt)",
+    "📋 Live Task Board & Daily Schedule",
+    "🛍️ Visual Outfit Match & Direct Checkout",
 ])
 
-submitted_goal = None
-submitted_image = None
 
 # -----------------------------------------------------------------------------
-# TAB 1: VISUAL MATCH & AUTONOMOUS CHECKOUT
+# TAB 1: AUTONOMOUS AGENT (UNDERSTAND -> PLAN -> ACT -> ADAPT)
 # -----------------------------------------------------------------------------
-with tab_visual:
-    st.markdown("#### 📸 Upload an Outfit / Dress Photo")
-    st.caption("Upload any photo or try a sample. The agent will visually identify the garment, find the exact match online, and generate a direct payment link.")
+with tab_agent:
+    st.markdown("### 🎯 Give the Agent a Real-World Goal")
+    st.caption("Pick an everyday example or describe your own goal (optionally attach a photo of notes, a schedule, a product, or an outfit).")
 
-    col_upload, col_samples = st.columns([1.2, 1])
+    p1, p2, p3, p4 = st.columns(4)
+    chosen_preset = None
+    with p1:
+        if st.button("📅 Plan My Day + Errands", use_container_width=True):
+            chosen_preset = (
+                "Plan my tomorrow from 9 AM to 6 PM: 2hr deep work on my AI presentation during peak energy, "
+                "45min workout, pay electricity bill, and draft a quick status email to my team."
+            )
+    with p2:
+        if st.button("♿ ADHD / Accessibility Breakdown", use_container_width=True):
+            chosen_preset = (
+                "Break down my overwhelming weekly house cleaning, grocery prep, and monthly budget review "
+                "into calm, 10-minute micro-steps with a spoken audio summary."
+            )
+    with p3:
+        if st.button("📚 3-Day Personalised Study Plan", use_container_width=True):
+            chosen_preset = (
+                "Create a personalised learning plan to build a REST API with Python FastAPI, find top live "
+                "tutorials, add study tasks to my board, and block morning deep-work hours."
+            )
+    with p4:
+        if st.button("💍 Wedding Prep + Direct Buy", use_container_width=True):
+            chosen_preset = (
+                "Organize my best friend's wedding prep: create a task checklist, find an authentic traditional "
+                "kurta set under ₹4000 with direct checkout, and draft an RSVP message."
+            )
 
-    with col_upload:
-        uploaded_file = st.file_uploader(
-            "Choose an outfit photo (JPG, PNG, WEBP)",
-            type=["jpg", "jpeg", "png", "webp"],
-            help="Upload an image of a dress, kurta, suit, or outfit you want to buy"
+    col_in1, col_in2 = st.columns([2.2, 1])
+    with col_in1:
+        goal_text = st.text_area(
+            "What would you like your AI Agent to accomplish?",
+            value=chosen_preset or "",
+            height=96,
+            placeholder="E.g., Plan my busy Tuesday, break down a complex document into simple steps, or organize a trip and buy essentials...",
         )
-        custom_visual_notes = st.text_input(
-            "Optional instruction / Occasion constraint:",
-            placeholder="e.g. For my best friend's wedding under ₹4000, need size 40",
-            value="For my best friend's wedding under ₹4000"
+    with col_in2:
+        goal_image_file = st.file_uploader(
+            "Optional Photo / Screenshot (Notes, Schedule, Outfit, Label)",
+            type=["png", "jpg", "jpeg", "webp"],
+            key="autonomous_img_upload",
         )
 
-    with col_samples:
-        st.markdown("**Or test with a sample outfit (1-click):**")
-        sample_urls = {
-            "👘 Royal Blue Jacquard Kurta Set": "https://images.unsplash.com/photo-1610030469983-98e550d6193c?w=600&auto=format&fit=crop&q=80",
-            "✨ Maroon & Gold Silk Blend Ensemble": "https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?w=600&auto=format&fit=crop&q=80",
-            "👑 Designer Woven Jacquard Wedding Set": "https://images.unsplash.com/photo-1597983073493-88cd35cf93b0?w=600&auto=format&fit=crop&q=80"
-        }
-        selected_sample_url = None
-        for label, url in sample_urls.items():
-            if st.button(label, use_container_width=True):
-                selected_sample_url = url
+    run_clicked = st.button("🚀 Execute Autonomous Loop (Understand → Plan → Act → Adapt)", type="primary", use_container_width=True)
 
-    # Determine active image
-    active_img = None
-    if uploaded_file is not None:
-        try:
-            active_img = Image.open(uploaded_file)
-            st.session_state.uploaded_image_preview = active_img
-        except Exception as e:
-            st.error(f"Error loading uploaded image: {e}")
-    elif selected_sample_url:
-        active_img = get_sample_image(selected_sample_url)
-        st.session_state.uploaded_image_preview = active_img
+    active_goal_to_run = chosen_preset if chosen_preset else (goal_text.strip() if run_clicked else None)
 
-    if st.session_state.uploaded_image_preview:
-        st.markdown("---")
-        col_prev, col_act = st.columns([1, 2])
-        with col_prev:
-            st.image(st.session_state.uploaded_image_preview, caption="Target Outfit to Find & Checkout", use_container_width=True)
-        with col_act:
-            st.markdown("### ⚡ Ready for Autonomous Execution")
-            st.write("Click below to let the agent find this exact garment across platforms, verify genuine customer reviews, apply best coupons, and bring you straight to checkout.")
-            if st.button("🚀 Find Exact Item & Bring Me to Checkout Page", type="primary", use_container_width=True):
-                submitted_image = st.session_state.uploaded_image_preview
-                submitted_goal = custom_visual_notes or "Find this exact outfit online and prepare direct checkout"
+    if active_goal_to_run or (run_clicked and goal_image_file is not None):
+        loaded_img = Image.open(goal_image_file) if goal_image_file is not None else None
+        with st.status("🤖 Running Autonomous Agent Loop: Understand → Plan → Act → Adapt...", expanded=True) as status:
+            st.write("🧠 **1. Understand:** Analyzing user intent, constraints, accessibility needs, and visual input...")
+            st.write("🗺️ **2. Plan:** Selecting digital tools and sequencing multi-step execution plan...")
+            st.write("⚡ **3. Act:** Executing live web research, task decomposition, daily scheduling, drafting, and shopping tools...")
+            st.write("🔄 **4. Adapt:** Auditing schedule conflicts, search yield, and cognitive accessibility compliance...")
 
-# -----------------------------------------------------------------------------
-# TAB 2: TEXT GOAL SEARCH
-# -----------------------------------------------------------------------------
-with tab_text:
-    st.markdown("#### 💬 Describe What You Need")
-    st.caption("Quick suggestions (click to use):")
-    col_s1, col_s2, col_s3 = st.columns(3)
-    quick_text = None
+            res = life_agent.run(
+                goal=active_goal_to_run or "Analyze uploaded image and create an action plan",
+                profile=current_profile,
+                image=loaded_img,
+            )
+            st.session_state.autonomous_result = res
+            st.session_state.audio_bytes = b""
+            status.update(label="✅ Goal Executed! Understand → Plan → Act → Adapt Complete.", state="complete", expanded=False)
 
-    with col_s1:
-        if st.button("💍 Traditional kurta set for wedding under ₹4000", use_container_width=True):
-            quick_text = "Find a traditional kurta set for my best friend's wedding under ₹4000"
-    with col_s2:
-        if st.button("✨ Royal Indo-Western Bandhgala for Sangeet under ₹6000", use_container_width=True):
-            quick_text = "Find a royal Indo-Western Bandhgala outfit for wedding sangeet under ₹6000"
-    with col_s3:
-        if st.button("🌿 Designer Tussar Silk Kurta Set under ₹3500", use_container_width=True):
-            quick_text = "Find a designer Tussar silk kurta set with verified fabric reviews under ₹3500"
+    # Display Autonomous Result
+    if st.session_state.autonomous_result:
+        res = st.session_state.autonomous_result
 
-    text_input_goal = st.chat_input("E.g., Find a traditional kurta set for my best friend's wedding under ₹4000...")
-    if quick_text:
-        text_input_goal = quick_text
+        if res.is_live_execution:
+            st.success(f"🟢 {res.execution_message}")
+        else:
+            st.info(f"💡 {res.execution_message}")
 
-    if text_input_goal:
-        submitted_goal = text_input_goal
-        submitted_image = None
+        # KPI Strip
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("⚡ Steps Executed", res.productivity_metrics.get("steps_executed", 0))
+        k2.metric("✅ Tasks Created", res.productivity_metrics.get("tasks_created", 0))
+        k3.metric("📅 Blocks Scheduled", res.productivity_metrics.get("schedule_blocks", 0))
+        k4.metric("🔄 Self-Adaptations", res.productivity_metrics.get("adaptations_made", 0))
+        k5.metric("⏱️ Est. Time Saved", f"{res.productivity_metrics.get('time_saved_minutes', 60)} min")
 
-# =============================================================================
-# AUTONOMOUS AGENT WORKFLOW EXECUTION
-# =============================================================================
-if submitted_goal:
-    with st.status("🤖 Autonomous Agent Executing End-to-End Workflow...", expanded=True) as status:
-        if submitted_image is not None:
-            st.write("📸 **Step 0:** Gemini Vision scanning outfit photo (extracting weave, neckline, palette, and cut)...")
-        st.write("🎯 **Step 1:** Persona Calibration (locking in size, occasion formality, and budget)...")
-        st.write("🌐 **Step 2:** Deep searching Amazon.in, Myntra, Ajio, Flipkart, and Noon for matching listings...")
-        st.write("🛡️ **Step 3:** Forensic Fake Review Guardian (screening bot reviews, seller rating & fabric integrity)...")
-        st.write("💳 **Step 4:** Formulating lowest effective price, active promo codes & Direct Payment Gateway Link...")
-
-        result = agent.execute_workflow(
-            user_prompt=submitted_goal,
-            profile=st.session_state.user_profile,
-            image=submitted_image
-        )
-        st.session_state.latest_result = result
-        status.update(label="✅ Autonomous Execution Complete! Direct Checkout Link Ready.", state="complete", expanded=False)
-
-# =============================================================================
-# RESULTS DISPLAY
-# =============================================================================
-if st.session_state.latest_result:
-    res = st.session_state.latest_result
-
-    # Status notification
-    if res.is_live_execution:
-        st.success(f"🟢 {res.execution_message}")
-    else:
-        st.info(f"💡 {res.execution_message}")
-
-    # Top winner recommendation for direct checkout
-    top_pick = res.top_recommendations[0] if res.top_recommendations else None
-
-    if top_pick:
-        # HERO SECTION: DIRECT CHECKOUT & PAYMENT GATEWAY (The requested core feature!)
+        # Accessible Executive Brief + Audio TTS
+        acc = res.accessible_summary
         st.markdown(f"""
-        <div class="checkout-hero-box">
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 0.8rem;">
-                <span style="background: rgba(255,255,255,0.2); padding: 5px 12px; border-radius: 9999px; font-weight: 700; font-size: 0.85rem; letter-spacing: 0.5px;">
-                    🎯 EXACT MATCH FOUND & AUTHENTICATED
-                </span>
-                <span style="background: #10B981; color: white; padding: 5px 12px; border-radius: 9999px; font-weight: 700; font-size: 0.85rem;">
-                    🛡️ {top_pick.authenticity_score}/100 Verified Authentic
-                </span>
+        <div class="accessible-brief">
+            <div style="font-size: 0.85rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 0.3rem;">
+                ♿ Accessible Action Brief ({current_profile.accessibility_mode})
             </div>
-            <div style="font-size: 1.55rem; font-weight: 800; line-height: 1.3; margin-bottom: 0.4rem;">
-                {top_pick.product_name}
+            <div style="font-size: 1.12rem; font-weight: 700; margin-bottom: 0.6rem;">
+                {acc.get("tldr", "")}
             </div>
-            <div style="font-size: 1.05rem; opacity: 0.9; margin-bottom: 1rem;">
-                by <strong>{top_pick.brand}</strong> &bull; Best Platform: <strong>{top_pick.best_platform}</strong> &bull; Sizing Pre-locked: <strong>{profile.top_size}</strong>
-            </div>
-            <div style="background: rgba(0, 0, 0, 0.25); border-radius: 12px; padding: 1rem 1.4rem; margin-bottom: 1.2rem; display: flex; flex-wrap: wrap; gap: 20px; align-items: center; justify-content: space-between;">
-                <div>
-                    <div style="font-size: 0.85rem; opacity: 0.8; text-transform: uppercase; font-weight: 700;">Effective Final Offer Price</div>
-                    <div style="font-size: 2.1rem; font-weight: 800; color: #6EE7B7;">
-                        {top_pick.actual_offer_price} 
-                        <span style="font-size: 1.05rem; text-decoration: line-through; color: #CBD5E1; margin-left: 8px;">{top_pick.original_mrp}</span>
-                        <span style="font-size: 1rem; color: #FEF08A; margin-left: 8px;">({top_pick.discount_percentage})</span>
-                    </div>
-                </div>
-                <div>
-                    <div style="font-size: 0.85rem; opacity: 0.8; text-transform: uppercase; font-weight: 700;">Pre-Applied Coupon & Savings</div>
-                    <div style="font-size: 1.1rem; font-weight: 700; color: #FFFFFF;">
-                        🏷️ Code: <span style="background: #047857; padding: 2px 8px; border-radius: 6px; font-family: monospace;">{top_pick.best_coupon_code}</span> &bull; {top_pick.checkout_savings}
-                    </div>
-                </div>
-                <div>
-                    <div style="font-size: 0.85rem; opacity: 0.8; text-transform: uppercase; font-weight: 700;">Payment Gateway</div>
-                    <div style="font-size: 0.95rem; font-weight: 600; color: #E2E8F0;">
-                        💳 {top_pick.payment_gateway_info}
-                    </div>
-                </div>
+            <div style="background: rgba(5, 150, 105, 0.12); padding: 0.65rem 0.9rem; border-radius: 8px; font-weight: 600;">
+                👉 Easiest 2-Minute Next Step: {acc.get("immediate_next_step", "")}
             </div>
         </div>
         """, unsafe_allow_html=True)
 
-        col_chk1, col_chk2 = st.columns([1.6, 1])
-        with col_chk1:
-            st.link_button(
-                f"⚡ 💳 PROCEED STRAIGHT TO CHECKOUT & PAYMENT GATEWAY ({top_pick.actual_offer_price})",
-                top_pick.direct_checkout_link,
-                use_container_width=True,
-                type="primary",
-                help="Takes you directly to the payment/cart screen with coupon and size pre-selected"
-            )
-        with col_chk2:
-            st.link_button(
-                f"🔍 Inspect Full Product Page on {top_pick.best_platform}",
-                top_pick.direct_buy_link,
-                use_container_width=True
-            )
+        col_a1, col_a2 = st.columns([1.4, 1])
+        with col_a1:
+            for b in acc.get("bullet_highlights", []):
+                st.markdown(f"- {b}")
+        with col_a2:
+            if GTTS_AVAILABLE:
+                if st.button("🔊 Generate & Play Audio Summary (Accessibility TTS)", use_container_width=True):
+                    with st.spinner("Generating spoken summary..."):
+                        st.session_state.audio_bytes = generate_audio_bytes(acc.get("audio_script", acc.get("tldr", "")))
+                if st.session_state.audio_bytes:
+                    st.audio(st.session_state.audio_bytes, format="audio/mp3")
 
-    # Productivity Metrics Row
-    st.markdown("---")
-    m1, m2, m3, m4 = st.columns(4)
-    with m1:
-        st.metric("⏱️ Time Saved", f"{res.productivity_metrics.get('hours_saved', 4.5)} hrs", "Zero manual browsing")
-    with m2:
-        st.metric("🛡️ Fake Reviews Screened", f"{res.productivity_metrics.get('fake_reviews_purged', 19)} purged", "Bot clusters removed")
-    with m3:
-        st.metric("🌐 Platforms Scanned", f"{res.productivity_metrics.get('platforms_scanned', 5)} platforms", "Amazon, Myntra, Ajio, Flipkart, Noon")
-    with m4:
-        st.metric("💰 Total Savings", res.productivity_metrics.get("max_discount_identified", "₹2,480"), res.productivity_metrics.get("average_savings_percent", "42% OFF"))
+        st.divider()
 
-    # VISUAL ATTRIBUTE BREAKDOWN (If visual search was executed)
-    if res.uploaded_image_analysis:
-        va = res.uploaded_image_analysis
-        st.markdown("### 📸 AI Multimodal Vision Feature Extraction")
-        col_v1, col_v2 = st.columns([1, 2])
-        with col_v1:
-            if st.session_state.uploaded_image_preview:
-                st.image(st.session_state.uploaded_image_preview, caption="Source Outfit Scanned", use_container_width=True)
-        with col_v2:
-            st.markdown(f"**Identified Silhouette:** `{va.get('detected_garment_type', 'Garment')}`")
-            st.markdown(f"**Fabric & Texture:** {va.get('fabric_and_weave', 'Silk blend / Jacquard')}")
-            st.markdown(f"**Cut & Silhouette:** {va.get('silhouette_and_cut', 'Tailored fit')}")
-            st.markdown(f"**Embellishments:** {va.get('embellishment_details', 'Zari embroidery')}")
-            st.markdown("**Color Palette:**")
-            palette_html = "".join([f'<span class="visual-pill">🎨 {c}</span>' for c in va.get("color_palette", [])])
-            st.markdown(palette_html, unsafe_allow_html=True)
-            st.markdown("**Visual Signature Keywords:**")
-            keywords_html = "".join([f'<span class="visual-pill">#{k}</span>' for k in va.get("visual_signature_keywords", [])])
-            st.markdown(keywords_html, unsafe_allow_html=True)
+        # 4-STAGE LOOP DISPLAY: UNDERSTAND -> PLAN -> ACT -> ADAPT
+        c_u, c_p = st.columns(2)
 
-    st.divider()
+        with c_u:
+            st.markdown("### 1️⃣ UNDERSTAND — Intent & Context")
+            u = res.understood_intent
+            st.markdown(f"**Clarified Objective:** {u.get('clarified_goal', res.user_goal)}")
+            st.markdown(f"**Primary Domain:** `{u.get('primary_domain', 'Personal Assistant')}` • **Urgency:** `{u.get('urgency_level', 'Medium')}`")
+            st.markdown(f"**Active Capabilities:** {', '.join(u.get('active_domains', []))}")
+            with st.expander("Detected Constraints & Accessibility Rules", expanded=True):
+                for c in u.get("constraints", []):
+                    st.markdown(f"- {c}")
+                if res.visual_analysis:
+                    st.markdown("**📸 Visual Input Summary:**")
+                    st.json(res.visual_analysis)
 
-    # SECTION 1: TOP 3 GENUINE RECOMMENDATIONS
-    st.markdown("## 🏆 Top 3 Genuine Verified Recommendations")
-    st.caption("Screened for authentic fabric quality, seller reliability, user size availability, and genuine verified reviews.")
-
-    rec_cols = st.columns(3)
-    for idx, rec in enumerate(res.top_recommendations[:3]):
-        with rec_cols[idx]:
-            st.markdown(f"""
-            <div class="card-container">
-                <div>
-                    <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.8rem;">
-                        <span class="platform-badge">🛒 {rec.best_platform}</span>
-                        <span class="auth-badge">🛡️ {rec.authenticity_score}/100 Authentic</span>
+        with c_p:
+            st.markdown("### 2️⃣ PLAN — Autonomous Multi-Step Strategy")
+            for step in res.execution_plan:
+                st.markdown(f"""
+                <div class="phase-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <strong>Step {step.step_number}: {step.title}</strong>
+                        <span style="background:#EEF2FF; color:#3730A3; padding:2px 8px; border-radius:6px; font-size:0.78rem; font-weight:700;">
+                            🛠️ {step.tool_name}
+                        </span>
                     </div>
-                    <img src="{rec.image_url}" style="width: 100%; height: 210px; object-fit: cover; border-radius: 10px; margin-bottom: 0.9rem;" alt="{rec.product_name}" />
-                    <div style="font-size: 0.82rem; font-weight: 700; color: #4F46E5; text-transform: uppercase; letter-spacing: 0.5px;">{rec.brand}</div>
-                    <h4 style="margin: 0.3rem 0 0.6rem 0; font-size: 1.05rem; line-height: 1.35; color: #0F172A;">{rec.product_name}</h4>
-                    <div style="margin-bottom: 0.7rem;">
-                        <span class="price-offer">{rec.actual_offer_price}</span>
-                        <span class="price-mrp">{rec.original_mrp}</span>
-                        <span class="discount-tag">({rec.discount_percentage})</span>
-                    </div>
-                    <div style="background: #F8FAFC; border-radius: 8px; padding: 0.65rem; margin-bottom: 0.8rem; font-size: 0.85rem; color: #334155;">
-                        <strong>📏 Sizing & Stock:</strong> {rec.size_match_note}
-                    </div>
-                    <div style="font-size: 0.84rem; color: #475569; line-height: 1.45; margin-bottom: 0.9rem;">
-                        <strong>🔎 Authenticity & Review Audit:</strong><br/>
-                        {rec.quality_review_note}
-                    </div>
+                    <div style="font-size:0.88rem; color:#475569; margin-top:4px;">{step.rationale}</div>
+                    <div style="font-size:0.84rem; color:#059669; font-weight:600; margin-top:4px;">✅ {step.tool_output_summary}</div>
                 </div>
+                """, unsafe_allow_html=True)
+
+        st.markdown("### 3️⃣ ACT — Concrete Deliverables & Tool Outputs")
+
+        act_tabs = st.tabs([
+            f"✅ Tasks ({len(res.tasks_created)})",
+            f"📅 Daily Schedule ({len(res.schedule_created)})",
+            f"✉️ Drafted Messages ({len(res.drafted_communications)})",
+            f"🌐 Live Web Resources ({len(res.web_resources)})",
+            "🛍️ Shopping & Checkout",
+        ])
+
+        with act_tabs[0]:
+            if res.tasks_created:
+                for t in res.tasks_created:
+                    with st.expander(f"[{t.priority}] {t.title} — ⏱️ {t.estimated_minutes} min ({t.due_date})", expanded=True):
+                        st.caption(f"Category: {t.category} • Status: {t.status}")
+                        for idx, ms in enumerate(t.micro_steps, 1):
+                            st.markdown(f"{idx}. {ms}")
+            else:
+                st.info("No new tasks were required for this goal.")
+
+        with act_tabs[1]:
+            if res.schedule_created:
+                sched_df = pd.DataFrame([
+                    {
+                        "Start": b.start_time,
+                        "End": b.end_time,
+                        "Activity": b.title,
+                        "Type": b.block_type,
+                        "Energy Match": b.energy_match,
+                        "Notes": b.notes,
+                    }
+                    for b in res.schedule_created
+                ])
+                st.dataframe(sched_df, use_container_width=True, hide_index=True)
+                if res.ics_calendar_content:
+                    st.download_button(
+                        "📥 Download Calendar Invite (.ics) for Google / Outlook / Apple Calendar",
+                        data=res.ics_calendar_content,
+                        file_name="autonomous_daily_plan.ics",
+                        mime="text/calendar",
+                        use_container_width=True,
+                        type="primary",
+                    )
+            else:
+                st.info("No time-blocked schedule was needed for this goal.")
+
+        with act_tabs[2]:
+            if res.drafted_communications:
+                for d in res.drafted_communications:
+                    st.markdown(f"**Channel:** `{d.get('channel')}` • **To:** `{d.get('recipient')}` • **Subject:** {d.get('subject')}")
+                    st.text_area("Ready-to-Send Draft", value=d.get("body", ""), height=130, key=f"draft_{d.get('subject', '')}_{len(d.get('body', ''))}")
+            else:
+                st.info("No outgoing message drafts were required for this goal.")
+
+        with act_tabs[3]:
+            if res.web_resources:
+                for w in res.web_resources:
+                    st.markdown(f"🔗 **[{w.get('title', 'Resource')}]({w.get('url', '#')})**")
+                    if w.get("snippet"):
+                        st.caption(w["snippet"])
+            else:
+                st.info("Live web links appear here when Tavily search runs for research/learning goals.")
+
+        with act_tabs[4]:
+            if res.shopping_result and res.shopping_result.top_recommendations:
+                top_pick = res.shopping_result.top_recommendations[0]
+                st.markdown(f"""
+                <div class="checkout-hero-box">
+                    <div style="font-size:0.85rem; font-weight:700; opacity:0.85;">🛡️ AUTHENTICITY VERIFIED ({top_pick.authenticity_score}/100)</div>
+                    <h3 style="margin:0.3rem 0;">{top_pick.product_name}</h3>
+                    <div><strong>{top_pick.brand}</strong> on <strong>{top_pick.best_platform}</strong> &bull; Effective Price: <strong>{top_pick.actual_offer_price}</strong> ({top_pick.discount_percentage})</div>
+                    <div style="font-size:0.9rem; margin-top:0.4rem;">Coupon: <code>{top_pick.best_coupon_code}</code> — {top_pick.checkout_savings}</div>
+                </div>
+                """, unsafe_allow_html=True)
+                st.link_button(
+                    f"⚡ 💳 PROCEED TO CHECKOUT ({top_pick.actual_offer_price})",
+                    top_pick.direct_checkout_link or top_pick.direct_buy_link,
+                    use_container_width=True,
+                    type="primary",
+                )
+            else:
+                st.info("This goal did not require e-commerce shopping. Switch to the Shopping Studio tab anytime for visual product matching.")
+
+        st.markdown("### 4️⃣ ADAPT — Self-Evaluation & Dynamic Adjustments")
+        for ad in res.adaptations:
+            st.markdown(f"""
+            <div class="adapt-card">
+                <strong>🔄 Trigger: {ad.trigger}</strong><br/>
+                <strong>Evaluation:</strong> {ad.evaluation_finding}<br/>
+                <strong>Adjustment Made:</strong> {ad.adjustment_made}<br/>
+                <strong>Outcome Impact:</strong> {ad.impact}
             </div>
             """, unsafe_allow_html=True)
-            st.link_button(
-                f"⚡ 💳 1-Click Checkout ({rec.actual_offer_price})",
-                rec.direct_checkout_link or rec.direct_buy_link,
-                use_container_width=True,
-                type="primary"
-            )
-            st.link_button(
-                f"🛒 View Product Page",
-                rec.direct_buy_link,
-                use_container_width=True
-            )
 
-    st.divider()
 
-    # SECTION 2: CROSS-PLATFORM COMPARISON MATRIX
-    st.markdown("## 📊 Cross-Platform Price & Genuine Offer Comparison")
-    st.caption("Side-by-side comparison across Amazon, Myntra, Ajio, Flipkart, and Noon including bank offers and effective final price.")
+# -----------------------------------------------------------------------------
+# TAB 2: PERSISTENT LIVE TASK BOARD & DAILY SCHEDULE
+# -----------------------------------------------------------------------------
+with tab_workspace:
+    st.markdown("### 📋 Persistent Autonomous Task Board & Schedule")
+    st.caption("Tasks and schedules created autonomously by the AI Agent are saved here so you can track, check off, and export them.")
 
-    table_data = []
-    for item in res.comparison_table:
-        table_data.append({
-            "Platform": item.platform,
-            "Product / Brand": f"{item.brand} - {item.product_name}",
-            "Listed Price": item.listed_price,
-            "Applicable Coupon / Bank Offer": item.coupon_or_bank_offer,
-            "Effective Best Price": item.effective_price,
-            "Authenticity Audit": item.authenticity_score,
-            "Delivery & Returns": item.delivery_and_returns,
-            "Deal Verdict": item.verdict,
-            "Direct Checkout Link": item.direct_checkout_link or item.direct_link
-        })
+    state = store.load_state()
+    tasks = state.get("tasks", [])
+    sched = state.get("schedule", [])
 
-    df = pd.DataFrame(table_data)
-    st.dataframe(
-        df[["Platform", "Product / Brand", "Listed Price", "Applicable Coupon / Bank Offer", "Effective Best Price", "Authenticity Audit", "Delivery & Returns", "Deal Verdict", "Direct Checkout Link"]],
-        use_container_width=True,
-        hide_index=True
-    )
+    col_tb, col_sc = st.columns([1.2, 1])
 
-    st.divider()
+    with col_tb:
+        st.markdown("#### ✅ Actionable Task Queue")
+        c_btn1, c_btn2 = st.columns(2)
+        with c_btn1:
+            if st.button("🧹 Clear Completed Tasks", use_container_width=True):
+                store.clear_completed_tasks()
+                st.rerun()
+        with c_btn2:
+            if st.button("🔄 Refresh Workspace", use_container_width=True):
+                st.rerun()
 
-    # SECTION 3: STEP-BY-STEP REASONING TRACE
-    with st.expander("🔬 View Multi-Step Autonomous Agent Execution & Forensic Analysis Trace", expanded=False):
-        for log in res.step_logs:
-            st.markdown(f"#### Step {log.get('step')}: {log.get('title')}")
-            st.markdown(f"**Status:** `{log.get('status')}`")
-            if "data" in log:
-                st.json(log["data"])
-            elif "warning" in log:
-                st.warning(log["warning"])
-            st.markdown("---")
+        if not tasks:
+            st.info("No saved tasks yet. Run any goal in Autonomous Mode on Tab 1 to populate your board!")
+        else:
+            for t in tasks:
+                is_done = t.get("status") == "Done"
+                row1, row2, row3 = st.columns([0.12, 0.73, 0.15])
+                with row1:
+                    checked = st.checkbox("", value=is_done, key=f"chk_{t['id']}", label_visibility="collapsed")
+                    if checked != is_done:
+                        store.toggle_task_status(t["id"])
+                        st.rerun()
+                with row2:
+                    label = f"~~{t['title']}~~" if is_done else f"**{t['title']}**"
+                    st.markdown(f"{label}  \n`{t.get('priority', 'Medium')}` • {t.get('estimated_minutes', 25)} min • {t.get('due_date', 'Today')}")
+                    if t.get("micro_steps") and not is_done:
+                        with st.expander("Micro-steps", expanded=False):
+                            for ms in t["micro_steps"]:
+                                st.markdown(f"- {ms}")
+                with row3:
+                    if st.button("🗑️", key=f"del_{t['id']}", help="Delete task"):
+                        store.delete_task(t["id"])
+                        st.rerun()
 
-else:
-    # Initial State / Guide
-    st.markdown("---")
-    st.markdown("### 💡 How the Autonomous Visual & Checkout Agent Works:")
-    col_g1, col_g2, col_g3, col_g4 = st.columns(4)
-    with col_g1:
-        st.markdown("""
-        **1. Multimodal Vision Scan**  
-        Upload any photo of a dress, suit, or outfit. Gemini Vision extracts garment silhouette, weave, and color palette.
-        """)
-    with col_g2:
-        st.markdown("""
-        **2. Deep Platform Search**  
-        Autonomous search queries across Amazon.in, Myntra, Ajio, Flipkart, and Noon locate the exact item online.
-        """)
-    with col_g3:
-        st.markdown("""
-        **3. Fake Review Screening**  
-        Forensically weeds out fake 5-star bots, dishonest polyester fabrics, and unverified third-party sellers.
-        """)
-    with col_g4:
-        st.markdown("""
-        **4. Direct to Payment Gateway**  
-        Calculates the highest coupon discount, pre-selects your size, and brings you straight to 1-Click checkout!
-        """)
+    with col_sc:
+        st.markdown("#### 📅 Active Daily Schedule")
+        if not sched:
+            st.info("No active daily schedule blocks yet. Ask the agent to plan your day on Tab 1!")
+        else:
+            sched_view_df = pd.DataFrame([
+                {
+                    "Time": f"{b.get('start_time')} - {b.get('end_time')}",
+                    "Block": b.get("title"),
+                    "Type": b.get("block_type"),
+                }
+                for b in sched
+            ])
+            st.dataframe(sched_view_df, use_container_width=True, hide_index=True)
+
+            if st.button("🗑️ Clear Schedule", use_container_width=True):
+                store.clear_schedule()
+                st.rerun()
+
+        if state.get("history"):
+            st.markdown("#### 🕘 Recent Autonomous Runs")
+            for h in state["history"][:5]:
+                st.caption(f"• **{h['timestamp']}** — [{h['domain']}] {h['goal'][:70]}")
+
+
+# -----------------------------------------------------------------------------
+# TAB 3: DEDICATED VISUAL OUTFIT MATCH & DIRECT CHECKOUT STUDIO
+# -----------------------------------------------------------------------------
+with tab_shopping:
+    st.markdown("### 📸 Visual Outfit Match & 1-Click Checkout Studio")
+    st.caption("Upload a photo of any outfit/dress or pick a preset. The shopping sub-agent filters fake reviews, compares prices across 5 platforms, and prepares direct checkout.")
+
+    col_up, col_pre = st.columns([1.2, 1])
+    with col_up:
+        uploaded_file = st.file_uploader("Upload Outfit Photo", type=["jpg", "jpeg", "png", "webp"], key="shop_upload")
+        shop_notes = st.text_input("Occasion / Budget Constraint:", value="For my best friend's wedding under ₹4000")
+    with col_pre:
+        st.markdown("**Or test with a 1-click sample outfit:**")
+        samples = {
+            "👘 Royal Blue Jacquard Kurta Set": "https://images.unsplash.com/photo-1610030469983-98e550d6193c?w=600&auto=format&fit=crop&q=80",
+            "✨ Maroon & Gold Silk Blend Set": "https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?w=600&auto=format&fit=crop&q=80",
+            "👑 Designer Woven Jacquard Set": "https://images.unsplash.com/photo-1597983073493-88cd35cf93b0?w=600&auto=format&fit=crop&q=80",
+        }
+        chosen_sample = None
+        for label, url in samples.items():
+            if st.button(label, use_container_width=True, key=f"sample_{label}"):
+                chosen_sample = url
+
+    if uploaded_file is not None:
+        st.session_state.uploaded_image_preview = Image.open(uploaded_file)
+    elif chosen_sample:
+        st.session_state.uploaded_image_preview = get_sample_image(chosen_sample)
+
+    if st.session_state.uploaded_image_preview is not None:
+        c_img, c_go = st.columns([1, 2])
+        with c_img:
+            st.image(st.session_state.uploaded_image_preview, caption="Target Outfit", use_container_width=True)
+        with c_go:
+            if st.button("🚀 Find Exact Item & Bring Me to Checkout Page", type="primary", use_container_width=True, key="shop_run_btn"):
+                with st.spinner("Scanning outfit, vetting reviews, and calculating lowest price..."):
+                    st.session_state.shopping_result = shopping_agent.execute_workflow(
+                        user_prompt=shop_notes,
+                        profile=current_profile,
+                        image=st.session_state.uploaded_image_preview,
+                    )
+
+    if st.session_state.shopping_result:
+        sres = st.session_state.shopping_result
+        if sres.top_recommendations:
+            rec_cols = st.columns(3)
+            for idx, rec in enumerate(sres.top_recommendations[:3]):
+                with rec_cols[idx]:
+                    st.image(rec.image_url, use_container_width=True)
+                    st.markdown(f"**{rec.brand}** — {rec.product_name}")
+                    st.markdown(f"**{rec.actual_offer_price}** ~~{rec.original_mrp}~~ ({rec.discount_percentage})")
+                    st.caption(f"🛡️ Authenticity: {rec.authenticity_score}/100 • {rec.best_platform}")
+                    st.link_button(f"⚡ Checkout ({rec.actual_offer_price})", rec.direct_checkout_link or rec.direct_buy_link, use_container_width=True, type="primary")
+                    st.link_button("🔍 View Product", rec.direct_buy_link, use_container_width=True)
+
+            st.markdown("#### 📊 Cross-Platform Price Comparison")
+            comp_df = pd.DataFrame([
+                {
+                    "Platform": c.platform,
+                    "Product": f"{c.brand} - {c.product_name}",
+                    "Listed": c.listed_price,
+                    "Offer": c.coupon_or_bank_offer,
+                    "Effective": c.effective_price,
+                    "Authenticity": c.authenticity_score,
+                    "Verdict": c.verdict,
+                }
+                for c in sres.comparison_table
+            ])
+            st.dataframe(comp_df, use_container_width=True, hide_index=True)

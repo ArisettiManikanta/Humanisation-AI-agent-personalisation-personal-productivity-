@@ -1,60 +1,63 @@
-# 🛍️ AI Humanisation & Personalised Shopping & Productivity Agent
+# 🤖 Humanisation AI — Autonomous Everyday Life, Productivity & Accessibility Agent
 
-An intelligent, multi-step agent designed to save hours of manual online shopping for busy individuals. It personalizes recommendations according to your exact sizing and style preferences, searches across major Indian and international e-commerce platforms (Amazon, Myntra, Ajio, Flipkart, Noon), forensically filters out fake/bot reviews and low-quality sellers, compares effective prices with coupons/bank offers, and provides direct verified purchase links.
+An intelligent, goal-driven **Autonomous AI Agent** built around the closed-loop **`Understand → Plan → Act → Adapt`** architecture. Rather than acting as a passive Q&A chatbot, the agent plans multi-step workflows, invokes real digital tools, persists tasks and schedules, adapts to constraints or accessibility needs, and delivers ready-to-use outcomes.
 
 ---
 
-## 🏗️ Project Architecture
+## 🔄 Core Autonomous Loop: `Understand → Plan → Act → Adapt`
+
+```
+┌──────────────┐     ┌──────────────┐     ┌──────────────────┐     ┌──────────────┐
+│ 1. UNDERSTAND│ ──▶ │   2. PLAN    │ ──▶ │     3. ACT       │ ──▶ │   4. ADAPT   │
+│ Goal, Context│     │ Tool Sequence│     │ Execute Real     │     │ Self-Audit & │
+│ & Vision Scan│     │ & Rationale  │     │ Digital Tools    │     │ Re-Balance   │
+└──────────────┘     └──────────────┘     └──────────────────┘     └──────────────┘
+```
+
+1. **Understand:** Parses the user's natural-language goal (and optional uploaded photo via Gemini Vision), detects active domains, urgency, working hours, peak energy windows, and accessibility needs.
+2. **Plan:** Decomposes the objective into an ordered multi-step execution plan across specialized digital tools (`web_research`, `task_manager`, `daily_planner`, `communication_drafter`, `shopping_checkout`, `accessibility_adapter`).
+3. **Act:** Autonomously executes each planned step—searching the live web via Tavily, persisting prioritized tasks with starter micro-steps, creating energy-aligned schedules with `.ics` calendar exports, drafting messages, and vetting e-commerce offers.
+4. **Adapt:** Evaluates intermediate outputs against constraints—broadening sparse searches, resolving overlapping schedule blocks, enforcing `≤15 min` micro-steps for neurodivergent/accessibility modes, and generating plain-language & spoken audio summaries (`gTTS`).
+
+---
+
+## ✨ Everyday Life & Productivity Domains
+
+- **Personal Assistant & Communication Drafting:** Ready-to-send emails, RSVPs, and status updates tailored to your role and tone.
+- **Persistent Task Management:** Live Task Board (`agent_workspace_state.json`) with priorities, time estimates, and actionable micro-steps.
+- **Energy-Aware Daily Planning:** Conflict-free time blocks matched to your peak focus window with one-click `.ics` calendar file downloads.
+- **Accessibility Support:** Dynamic UI & output adaptation across `Standard`, `ADHD / Micro-Step Focus`, `High-Contrast & Plain Language`, `Low-Vision Large Text`, and `Audio-First / Screen-Reader Friendly` (with live MP3 audio playback via `gTTS`).
+- **Multimodal Visual Match & Autonomous Shopping:** Upload a photo or specify an occasion to search across Amazon.in, Myntra, Ajio, Flipkart, and Noon, filter out fake reviews, compare net coupon/bank prices, and jump straight to checkout.
+
+---
+
+## 🏗️ Project Structure
 
 ```
 Humanisation@dubai AI/
-│
-├── app.py              # Streamlit Web UI (Sidebar preferences, chat interface, cards, comparison table)
-├── agent.py            # Core Agent Logic (4-Step Workflow: Persona Analyzer, Deep Search, Review Audit, Price Arbitrage)
-├── requirements.txt    # Python dependencies (streamlit, google-genai, tavily-python, pandas, etc.)
-├── .env                # API keys configuration file
-├── .env.example        # Example environment variables template
-└── README.md           # Documentation & instructions
+├── app.py              # Streamlit UI (Understand-Plan-Act-Adapt cockpit, Task Board, Shopping Studio)
+├── agent.py            # AutonomousLifeAgent + PersonalizedShoppingAgent + WorkspaceStore
+├── requirements.txt    # Python dependencies
+├── .env.example        # API key template
+├── .gitignore          # Protects .env and local workspace state
+└── README.md           # Documentation
 ```
 
 ---
 
-## ⚡ The 4-Step Agent Workflow
+## 🚀 Setup & Run
 
-1. **Step 1: Requirement Analyzer (Personalization & Persona Mapping)**
-   - Synthesizes user natural language requests with saved sidebar preferences (sizes, brand affinities, budget range, style).
-   - Formulates targeted search strategies for e-commerce engines.
-2. **Step 2: Multi-Platform Deep Search**
-   - Uses Tavily Search API to query targeted e-commerce platforms (`Amazon.in`, `Myntra`, `Ajio`, `Flipkart`, `Noon`).
-3. **Step 3: Authenticity & Fake Review Guardian**
-   - Applies Gemini 2.5 Flash reasoning to evaluate customer review distribution, detect bot review patterns, verify seller credentials, and confirm fabric composition integrity.
-4. **Step 4: Cross-Platform Price & Genuine Offer Comparison**
-   - Calculates effective prices taking into account active coupons (e.g. `FESTIVE10`, `AJIOMANIA`) and instant bank card discounts (e.g. HDFC/ICICI 10% off).
-   - Generates the Top 3 Genuine Recommendations and a side-by-side comparison matrix.
-
----
-
-## 🚀 Setup & Execution
-
-### 1. Configure API Keys
-Obtain your API keys:
-- **Gemini API Key**: [Google AI Studio](https://aistudio.google.com/app/apikey)
-- **Tavily Search API Key**: [Tavily AI](https://tavily.com)
-
-Place them in the `.env` file:
-```bash
-GEMINI_API_KEY=your_gemini_api_key_here
-TAVILY_API_KEY=your_tavily_api_key_here
-```
-*(Alternatively, you can paste them directly into the Streamlit sidebar during runtime!)*
-
-### 2. Install Dependencies
-```bash
-pip install -r requirements.txt
-```
-
-### 3. Launch the Streamlit App
-```bash
-streamlit run app.py
-```
-Then open [http://localhost:8501](http://localhost:8501) in your browser.
+1. **Configure API Keys** in `.env`:
+   ```env
+   GEMINI_API_KEY=your_gemini_api_key
+   TAVILY_API_KEY=your_tavily_api_key
+   ```
+2. **Install Dependencies:**
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. **Launch the App:**
+   ```bash
+   python -m streamlit run app.py
+   ```
+   Open [http://localhost:8501](http://localhost:8501) in your browser.
